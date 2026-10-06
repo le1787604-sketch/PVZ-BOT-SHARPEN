@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { priceMatches,keepTop3,lazadaUrl,config,storeSchema } from '../packages/shared/index.js';
+import { productFields,variationsFrom,HttpSession,encryptCookie,decryptCookie,LazadaAdapter,priceNumber } from '../packages/lazada/index.js';
+import { ResourceGuard,ScanWorker } from '../packages/scanner/index.js';
+import { TelegramService,alertText } from '../packages/telegram/index.js';
+const fields={product:{title:'Điện thoại'},skuBase:{props:[{pid:'1',values:[{vid:'2',name:'256GB'}]}],skus:[{skuId:'10',propPath:'1:2'},{skuId:'11',propPath:''}]},skuInfos:{'10':{price:{salePrice:{value:'599000'}},stock:4},'11':{price:{salePrice:{value:'499000'}},stock:0}}};
+test('nullable price boundaries including zero and inclusive endpoints',()=>{assert.equal(priceMatches(1,null,null),false);assert.equal(priceMatches(5,5,null),true);assert.equal(priceMatches(4,5,null),false);assert.equal(priceMatches(5,null,5),true);assert.equal(priceMatches(6,null,5),false);assert.equal(priceMatches(5,5,5),true);assert.equal(priceMatches(0,0,0),true);});
+test('top three constant size across 1000 variations',()=>{const top=[];for(let i=999;i>=0;i--){keepTop3(top,{id:String(i),price:i});assert.ok(top.length<=3);}assert.deepEqual(top.map(v=>v.price),[0,1,2]);});
+test('canonicalization dedupes SKUs/query and blocks outside hosts',()=>{assert.equal(lazadaUrl('https://www.lazada.vn/products/phone-i123-s99.html?x=2').url,lazadaUrl('https://lazada.vn/products/name-i123.html').url);for(const url of ['http://www.lazada.vn/products/a-i1.html','https://lazada.vn.evil.com/products/a-i1.html','https://www.lazada.vn:99/products/a-i1.html','https://user@www.lazada.vn/products/a-i1.html'])assert.throws(()=>lazadaUrl(url));});
+test('store keyword required, bounds optional, minimum <= maximum',()=>{assert.equal(storeSchema.parse({url:'x',keyword:'iphone'}).scan_interval,30);assert.throws(()=>storeSchema.parse({url:'x',keyword:''}));assert.throws(()=>storeSchema.parse({url:'x',keyword:'x',min_price:20,max_price:10}));});
+test('strict concurrency config and adaptive hysteresis',()=>{assert.throws(()=>config({MAX_CONCURRENT_SCANS:'3'}));const cfg=config({});const guard=new ResourceGuard(cfg);assert.equal(guard.sample(450*1048576,10),1);for(let i=0;i<5;i++)guard.sample(100*1048576,5);assert.equal(guard.limit,2);assert.equal(guard.sample(100*1048576,200),1);guard.close();});
+test('PDP JSON response exposes SKU fields',()=>{assert.deepEqual(productFields(JSON.stringify({data:{root:{fields}}})),fields);});
+test('current Lazada productOption skuBase is normalized, missing live prices are rejected',()=>{
+ const current={...fields,skuBase:undefined,productOption:{skuBase:{properties:fields.skuBase.props,skus:fields.skuBase.skus}}};
+ const parsed=productFields(JSON.stringify({data:{root:{fields:current}}}));assert.equal([...variationsFrom(parsed,'https://www.lazada.vn/products/phone-i1-s10.html')].length,2);
+ const noPriceFields={...current,skuInfos:{'10':{quantity:{limit:{max:5,min:1}}},'11':{quantity:{limit:{max:5,min:1}}}}};
+ const noPrices=productFields(JSON.stringify({data:{root:{fields:noPriceFields}}}));
+ assert.throws(()=>[...variationsFrom(noPrices,'https://www.lazada.vn/products/phone-i1-s10.html')],e=>e.code==='INCOMPLETE_VARIATIONS');
+});
+test('HTML extraction does not execute scripts and preserves quoted braces',()=>{const html='var __moduleData__ = '+JSON.stringify({data:{root:{fields}}})+';window.evil();';const found=productFields(html);const vs=[...variationsFrom(found,'https://www.lazada.vn/products/p-i123.html')];assert.equal(vs.length,2);assert.equal(vs[0].name,'256GB');assert.equal(vs[1].available,false);assert.ok(vs[0].url.endsWith('skuId=10'));assert.throws(()=>[...variationsFrom({...found,skuInfos:{}},'https://www.lazada.vn/products/p-i123.html')]);});
+test('cookie authenticated encryption and wrong key rejected',()=>{const key='ab'.repeat(32),encrypted=encryptCookie('session=secret',key);assert.ok(!encrypted.includes('secret'));assert.equal(decryptCookie(encrypted,key),'session=secret');assert.throws(()=>decryptCookie(encrypted,'cd'.repeat(32)));});
+test('HTTP retries transient errors twice and never retries 403/challenge',async()=>{
+ const cfg={...config({}),timeout:1000};let calls=0;
+ const session=new HttpSession(cfg,'',async()=>{calls++;return new Response('temporary',{status:503});});await assert.rejects(session.get('https://www.lazada.vn/test'));assert.equal(calls,3);await session.close();
+ calls=0;const blocked=new HttpSession(cfg,'',async()=>{calls++;return new Response('forbidden',{status:403});});await assert.rejects(blocked.get('https://www.lazada.vn/test'),e=>e.code==='BLOCKED');assert.equal(calls,1);await blocked.close();
+ const challenge=new HttpSession(cfg,'',async()=>new Response('captcha'));await assert.rejects(challenge.get('https://www.lazada.vn/test'),e=>e.code==='BLOCKED');await challenge.close();
+});
+test('bounded response body rejects oversized payload',async()=>{const s=new HttpSession({...config({}),maxBytes:20},'',async()=>new Response('a'.repeat(21)));await assert.rejects(s.get('https://www.lazada.vn/test'),e=>e.code==='RESPONSE_TOO_LARGE');await s.close();});
+test('scan alerts before history and still traverses every variation',async()=>{const events=[];const db={product:async()=>({id:1,name:'Phone',normalized_url:'https://www.lazada.vn/products/p-i1.html',status:'ACTIVE',min_price:null,max_price:500,scan_interval:30}),query:async sql=>{events.push(sql.includes('history')?'history':'write');}};
+ const adapter={async *scan(){for(let i=0;i<100;i++){events.push('variation');yield {id:String(i),name:'SKU'+i,price:i+100,url:'https://www.lazada.vn/products/p-i1.html'};}}};
+ const alerts={reserve:async()=>events.push('alert')};await new ScanWorker(db,adapter,alerts,config({})).scan(1);assert.equal(events.filter(e=>e==='variation').length,100);assert.ok(events.indexOf('alert')<events.indexOf('history'));assert.ok(events.lastIndexOf('variation')<events.indexOf('history'));
+});
+test('store pagination rejects ambiguous or contaminated results and accepts final partial page',async()=>{
+ const store={store_url:'https://www.lazada.vn/shop/shop/',store_id:'8',keyword:'iphone'};
+ const item={sellerId:'8',name:'iPhone',productUrl:'https://www.lazada.vn/products/a-i1.html'};
+ let data={mainInfo:{totalResults:3,pageSize:2},mods:{listItems:[item,{...item,name:'Samsung'}]}};
+ const adapter=new LazadaAdapter({get:async()=>JSON.stringify(data)});
+ const first=await adapter.discoveryPage(store,1);assert.equal(first.products.length,1);assert.equal(first.hasMore,true);
+ data.mods.listItems=[item];assert.equal((await adapter.discoveryPage(store,2)).hasMore,false);
+ data.mods.listItems=[];await assert.rejects(adapter.discoveryPage(store,1),e=>e.code==='INCOMPLETE_DISCOVERY');
+ data.mods.listItems=[item,{...item,sellerId:'9'}];await assert.rejects(adapter.discoveryPage(store,1),e=>e.code==='INCOMPLETE_DISCOVERY');
+ data.mainInfo.pageSize=undefined;await assert.rejects(adapter.discoveryPage(store,1),e=>e.code==='INCOMPLETE_DISCOVERY');
+});
+test('empty or nonnumeric prices never become zero',()=>{for(const value of ['', ' ', 'VND', '₫'])assert.equal(priceNumber(value),null);assert.equal(priceNumber('0'),0);assert.equal(priceNumber('599.000 đ'),599000);});
+test('Telegram shows the SKU URL in text and propagates rate limit',async()=>{let sent;const payload={name:'Phone',variation:{name:'256GB',price:500,url:'https://www.lazada.vn/products/a-i1.html?skuId=10'},top:[],min:null,max:500,detectedAt:new Date().toISOString(),elapsed:10};const service=new TelegramService({...config({}),telegramToken:'token',chatId:'123',telegramInterval:0},async(url,options)=>{sent=JSON.parse(options.body);return new Response(JSON.stringify({ok:true,result:{message_id:99}}));});assert.equal(await service.send(payload),99);assert.ok(sent.text.endsWith(payload.variation.url));assert.equal(sent.reply_markup,undefined);assert.ok(!sent.photo);assert.match(alertText(payload),/≤ 500đ/);
+ const rate=new TelegramService({...service.cfg},async()=>new Response(JSON.stringify({ok:false,description:'rate limited',parameters:{retry_after:3}}),{status:429}));await assert.rejects(rate.send(payload),e=>e.retryMs===3000);
+});

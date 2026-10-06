@@ -1,0 +1,118 @@
+import { randomUUID,createHash } from 'node:crypto';
+import { fetch } from 'undici';
+import { sleep } from '../shared/index.js';
+import { AppError } from '../shared/index.js';
+import { priceMatches } from '../shared/index.js';
+const money=n=>new Intl.NumberFormat('vi-VN').format(Number(n))+'đ';
+export const telegramBotKey=cfg=>createHash('sha256').update(cfg.telegramToken||'').digest('hex').slice(0,20);
+export function alertText(p) {
+ if(p.kind==='reminder')return `🔥 GIÁ NGON VẪN CÒN!\n📦 ${String(p.name).slice(0,120)}\n💰 ${money(p.variation.price)} · ${String(p.variation.name).slice(0,100)}`;
+ const target=p.min==null?`≤ ${money(p.max)}`:p.max==null?`≥ ${money(p.min)}`:`${money(p.min)} → ${money(p.max)}`;
+ return `🔥 GIÁ NGON!\n\n📦 ${p.name}\n${p.store?'🏪 '+p.store+'\n':''}\n✅ ${p.variation.name}: ${money(p.variation.price)}\n${p.variation.priceKind==='coupon'?'🏷 Giá có ưu đãi: '+(p.variation.offer||'Theo phiên Lazada hiện tại')+'\nGiá trước ưu đãi: '+money(p.variation.basePrice)+'\n':''}\n${p.top.map((v,i)=>['🥇','🥈','🥉'][i]+' '+v.name+' — '+money(v.price)).join('\n')}\n\n🎯 Giá mục tiêu: ${target}\n⏱ Phát hiện: ${new Date(p.detectedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}\n⚡ Đã quét: ${(p.elapsed/1000).toFixed(2)}s\nTop giá ghi nhận tại thời điểm phát hiện.`;
+}
+export class TelegramService {
+ constructor(cfg,fetcher=fetch) {this.cfg=cfg;this.fetcher=fetcher;this.lastSend=0;}
+ async call(method,body={}) {
+  const response=await this.fetcher(`https://api.telegram.org/bot${this.cfg.telegramToken}/${method}`,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json();
+  if(!data.ok){const e=new AppError('TELEGRAM_ERROR',`Telegram: ${data.description||response.status}`,422);e.retryMs=(data.parameters?.retry_after||30)*1000;e.permanent=[400,401,403].includes(response.status);throw e;}
+  return data.result;
+ }
+ async identity(){const bot=await this.call('getMe');if(!bot.is_bot||!/^\w+bot$/i.test(bot.username||''))throw new AppError('TELEGRAM_ERROR','Bot Telegram không hợp lệ.');return {username:bot.username};}
+ async discoverChats(){
+  const updates=await this.call('getUpdates',{limit:100,timeout:0});const chats=new Map();
+  for(const u of updates){const c=u.message?.chat??u.channel_post?.chat;if(!c||!['private','group','supergroup','channel'].includes(c.type))continue;const id=String(c.id);chats.set(id,{id,label:String(c.title||[c.first_name,c.last_name].filter(Boolean).join(' ')||c.username||id).slice(0,150),type:c.type});}
+  return [...chats.values()];
+ }
+ async pairedChat(code,username){
+  const updates=await this.call('getUpdates',{limit:100,timeout:0,allowed_updates:['message']});
+  const messages=updates.map(u=>u.message).filter(m=>{
+   if(m?.chat?.type!=='private'||typeof m.text!=='string')return false;
+   const match=m.text.trim().match(/^\/start(?:@([A-Za-z0-9_]+))?\s+(\S+)$/);
+   return match?.[2]===code&&(!match[1]||(username&&match[1].toLowerCase()===username.toLowerCase()));
+  });return messages.at(-1)?.chat?.id;
+ }
+ async test(){if(!this.cfg.telegramToken||!this.cfg.chatId)throw new AppError('TELEGRAM_ERROR','Kết nối Telegram trước khi gửi thử.');return this.call('sendMessage',{chat_id:this.cfg.chatId,text:'✅ Lazada Price Hunter đã kết nối. Đây là tin nhắn thử; chưa có cảnh báo giá.'});}
+ async send(payload,valid=async()=>true,chatId=this.cfg.chatId) {
+  if(!this.cfg.telegramToken||!this.cfg.chatId) throw new Error('Chưa cấu hình Telegram. Cảnh báo đã được lưu để gửi sau.');
+  await sleep(Math.max(0,this.lastSend+this.cfg.telegramInterval-Date.now())); this.lastSend=Date.now();
+  if(!await valid())return null;
+  const link='\n\n🔗 '+(payload.affiliateUrl||payload.variation.url);
+  const text=alertText(payload).slice(0,Math.max(0,3900-link.length))+link;
+  const response=await this.fetcher(`https://api.telegram.org/bot${this.cfg.telegramToken}/sendMessage`,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:chatId,text,link_preview_options:{is_disabled:true}})});
+  const data=await response.json(); if(!data.ok){const e=new Error(`Telegram: ${data.description||response.status}`);e.retryMs=(data.parameters?.retry_after||30)*1000; e.permanent=[400,401,403].includes(response.status);throw e;}
+  return data.result.message_id;
+ }
+}
+export class AlertService {
+ constructor(db,telegram){this.db=db;this.telegram=telegram;this.running=false;this.active=null;this.error=null;}
+ async reserve(product,v,top,elapsed,db=this.db,scanToken=null) {
+  const payload={name:product.name,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
+  await db.query(`INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
+   VALUES($1,$2,$3,$4::jsonb,$5,(SELECT max(sent_at) FROM alerts WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND status='SENT'))
+   ON CONFLICT(product_id,variation_key) DO UPDATE SET price=EXCLUDED.price,payload=EXCLUDED.payload,scan_token=EXCLUDED.scan_token,confirmed_at=now(),
+   last_sent_at=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.last_sent_at ELSE EXCLUDED.last_sent_at END,
+   pending_alert_id=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.pending_alert_id ELSE NULL END`,[product.id,v.id,v.price,JSON.stringify(payload),scanToken]);
+  return db.one(`INSERT INTO alerts(product_id,variation_key,price,fingerprint,payload) VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[product.id,v.id,v.price,`${product.id}:${v.id}:${v.price}`,JSON.stringify(payload)]);
+ }
+ async scheduleReminder(){
+  if(!this.db.transaction)return;
+  await this.db.transaction(async tx=>{
+   const w=await tx.one(`SELECT w.* FROM alert_watch w JOIN products p ON p.id=w.product_id
+    WHERE p.status='ACTIVE' AND NOT p.telegram_draft AND p.error_code IS NULL AND p.last_scan_token=w.scan_token
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE key='lazada_blocked')
+    AND w.last_sent_at IS NOT NULL AND w.last_sent_at<=now()-interval '30 seconds'
+    AND w.confirmed_at>=w.last_sent_at+interval '30 seconds'
+    AND (p.min_price IS NOT NULL OR p.max_price IS NOT NULL)
+    AND (p.min_price IS NULL OR w.price>=p.min_price) AND (p.max_price IS NULL OR w.price<=p.max_price)
+    AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.product_id=w.product_id AND a.variation_key=w.variation_key AND a.price=w.price AND a.status IN ('PENDING','RUNNING'))
+    AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=w.pending_alert_id AND a.status IN ('PENDING','RUNNING','FAILED'))
+    ORDER BY w.last_sent_at LIMIT 1 FOR UPDATE OF w SKIP LOCKED`);
+   if(!w)return;const payload={...w.payload,kind:'reminder'};
+   const a=await tx.one(`INSERT INTO alerts(product_id,variation_key,price,fingerprint,payload)
+    VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[w.product_id,w.variation_key,w.price,`reminder:${w.product_id}:${w.variation_key}:${w.price}:${new Date(w.last_sent_at).getTime()}:${new Date(w.confirmed_at).getTime()}`,JSON.stringify(payload)]);
+   if(a)await tx.query('UPDATE alert_watch SET pending_alert_id=$3 WHERE product_id=$1 AND variation_key=$2',[w.product_id,w.variation_key,a.id]);
+  });
+ }
+ async reminderValid(alert){
+  const w=await this.db.one(`SELECT w.price,w.scan_token,w.confirmed_at,p.last_scan_token,p.status,p.error_code,p.min_price,p.max_price,
+   EXISTS(SELECT 1 FROM settings WHERE key='lazada_blocked') AS blocked
+   FROM alert_watch w JOIN products p ON p.id=w.product_id WHERE w.product_id=$1 AND w.variation_key=$2`,[alert.product_id,alert.variation_key]);
+  return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
+ }
+ async tick(){
+  if(this.active)return;
+  if(!this.reminderScheduleAt||Date.now()-this.reminderScheduleAt>=1000){await this.scheduleReminder();this.reminderScheduleAt=Date.now();}
+  const token=randomUUID();
+  const alert=await this.db.one(`WITH candidate AS (SELECT id FROM alerts WHERE status='PENDING' AND available_at<=now() ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE alerts a SET status='RUNNING',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE a.id=c.id RETURNING a.*`,[token]);
+  if(!alert)return;
+  this.active=alert.id;
+  let lost=false;const heartbeat=setInterval(()=>{this.db.query("UPDATE alerts SET lease_until=now()+interval '60 seconds' WHERE id=$1 AND lease_token=$2",[alert.id,token]).then(r=>{if(!r.rowCount)lost=true;}).catch(()=>{lost=true;});},15000);heartbeat.unref();
+  try {
+   // Read the latest chosen link, including removal, for queued alerts and reminders.
+   const product=await this.db.one('SELECT affiliate_url FROM products WHERE id=$1',[alert.product_id]);
+   alert.payload={...alert.payload,affiliateUrl:product?.affiliate_url||null};
+   const botKey=telegramBotKey(this.telegram.cfg);
+   await this.db.transaction(async tx=>{
+    const count=await tx.one('SELECT count(*) AS count FROM alert_deliveries WHERE alert_id=$1',[alert.id]);if(Number(count.count))return;
+    const recipients=(await tx.query('SELECT chat_id,active FROM telegram_subscribers WHERE bot_key=$1',[botKey])).rows;
+    if(!recipients.length&&this.telegram.cfg.chatId)recipients.push({chat_id:String(this.telegram.cfg.chatId),active:true});
+    for(const r of recipients.filter(r=>r.active))await tx.query('INSERT INTO alert_deliveries(alert_id,chat_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[alert.id,r.chat_id]);
+   });
+   const deliveries=(await this.db.query("SELECT chat_id FROM alert_deliveries WHERE alert_id=$1 AND status='PENDING' ORDER BY chat_id",[alert.id])).rows;
+   for(const d of deliveries){if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
+    const valid=async()=>{if(lost||telegramBotKey(this.telegram.cfg)!==botKey)return false;const member=await this.db.one('SELECT active FROM telegram_subscribers WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);return member?.active!==false&&(alert.payload.kind!=='reminder'||await this.reminderValid(alert));};
+    try{const id=await this.telegram.send(alert.payload,valid,d.chat_id);await this.db.query("UPDATE alert_deliveries SET status=$3,message_id=$4,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,id==null?'SKIPPED':'SENT',id]);}
+    catch(e){if(!e.permanent)throw e;await this.db.query("UPDATE alert_deliveries SET status='FAILED',error_message=$3 WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,String(e.message).slice(0,250)]);if(/blocked|deactivated|chat not found/i.test(e.message))await this.db.query('UPDATE telegram_subscribers SET active=false WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);}
+   }
+   if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
+   const summary=await this.db.one("SELECT count(*) FILTER(WHERE status='SENT') AS sent,count(*) FILTER(WHERE status='FAILED') AS failed,max(message_id) AS message_id FROM alert_deliveries WHERE alert_id=$1",[alert.id]);
+   const status=Number(summary.sent)?'SENT':Number(summary.failed)?'FAILED':'CANCELLED';
+   await this.db.transaction(async tx=>{const sent=await tx.query("UPDATE alerts SET status=$3,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END,message_id=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2",[alert.id,token,status,summary.message_id]);if(sent.rowCount&&status==='SENT')await tx.query('UPDATE alert_watch SET last_sent_at=now(),pending_alert_id=NULL WHERE product_id=$1 AND variation_key=$2 AND price=$3',[alert.product_id,alert.variation_key,alert.price]);});this.error=status==='FAILED'?'Không gửi được cảnh báo đến người nhận.':null;
+  }
+  catch(e){if(e.code==='LEASE_LOST'||lost)return;this.error=e.message; await this.db.query("UPDATE alerts SET status=$3,available_at=now()+($4::int*interval '1 millisecond'),lease_token=NULL,lease_until=NULL,error_message=$5 WHERE id=$1 AND lease_token=$2",[alert.id,token,e.permanent?'FAILED':'PENDING',Math.min(e.retryMs||Math.max(1000,2**Math.min(alert.attempts,8)*1000),300000),String(e.message).slice(0,250)]);}
+  finally{clearInterval(heartbeat);this.active=null;}
+ }
+ async run(){this.running=true;while(this.running){try{await this.tick();}catch(e){this.error='Không truy cập được cơ sở dữ liệu cảnh báo.';}await sleep(150);}}
+ stop(){this.running=false;}
+}

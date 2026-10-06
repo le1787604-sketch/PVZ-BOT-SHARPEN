@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: lazada-price-hunter
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node apps/api/server.js
+    healthCheckPath: /readyz
+    envVars:
+      - key: NODE_VERSION
+        value: 24.19.0
+      - key: NODE_ENV
+        value: production
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=192
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: "true"
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: MAX_CONCURRENT_SCANS
+        value: "2"
+      - key: ENABLE_ADAPTIVE_CONCURRENCY
+        value: "true"
+      - key: MEMORY_LIMIT_MB
+        value: "512"
