@@ -84,7 +84,7 @@ Kiểm thử fixture chứng minh logic/parsing cho hình dạng dữ liệu đ�
 
 ## Kiểm thử
 
-`npm test` sử dụng Node test runner và PGlite. Chế độ vận hành bộ nhớ cũng sử dụng PGlite làm bản dữ liệu trong RAM, checkpoint về PostgreSQL bên ngoài; xem [MEMORY-RUNTIME.md](MEMORY-RUNTIME.md). Các fixture hiện có kiểm tra priority, claim duy nhất, lease recovery, discovery theo trang, transaction cleanup, fingerprint, retry, hai worker, early alert, HTTP không retry khi blocked, mã hóa và API 202/auth; chưa xác nhận chế độ checkpoint mới.
+`npm test` sử dụng Node test runner và PGlite (PostgreSQL WASM trong tests, không dùng làm database production). Kiểm tra priority, claim duy nhất, lease recovery, discovery theo trang, transaction cleanup, fingerprint, retry, hai worker, early alert, HTTP không retry khi blocked, mã hóa và API 202/auth.
 
 PGlite chạy một session SQL. Bài claim đồng thời qua Promise xác nhận hai claim không trùng, nhưng không thay thế test multi-connection lock của PostgreSQL server. Chạy `DATABASE_TEST_URL=... npm run test:postgres` trên database PostgreSQL test riêng để kiểm chứng multi-connection; script dùng schema test riêng và xóa schema đó khi xong. Không đặt database sản xuất vào biến này.
 

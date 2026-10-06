@@ -41,7 +41,6 @@ export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export function config(env = process.env) {
   const number = (key, fallback, min, max) => { const n = Number(env[key] ?? fallback); if (!Number.isFinite(n) || n < min || n > max) throw new Error(`Invalid ${key}`); return Math.floor(n); };
   return { databaseUrl: env.DATABASE_URL, dbSsl: env.DATABASE_SSL === 'true', adminToken: env.ADMIN_TOKEN,
-    memoryRuntime:env.ENABLE_MEMORY_RUNTIME!=='false',checkpointMs:number('DATABASE_CHECKPOINT_SECONDS',900,600,3600)*1000,
     maxWorkers: number('MAX_CONCURRENT_SCANS',2,1,2), timeout: number('REQUEST_TIMEOUT_MS',10000,100,60000), retries: number('MAX_RETRIES',2,0,2),
     maxBytes: number('MAX_RESPONSE_BYTES',2097152,1024,4194304), interval: number('DEFAULT_SCAN_INTERVAL_SECONDS',30,10,86400),
     lazadaGap: number('LAZADA_REQUEST_GAP_MS',2000,1000,60000), lazadaBackoffBase: number('LAZADA_BACKOFF_BASE_MS',5000,1000,60000), lazadaBackoffMax: number('LAZADA_BACKOFF_MAX_MS',300000,60000,3600000),

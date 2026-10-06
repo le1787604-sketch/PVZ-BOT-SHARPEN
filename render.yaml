@@ -12,15 +12,11 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_OPTIONS
-        value: --max-old-space-size=128
+        value: --max-old-space-size=192
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_SSL
         value: "true"
-      - key: ENABLE_MEMORY_RUNTIME
-        value: "true"
-      - key: DATABASE_CHECKPOINT_SECONDS
-        value: "900"
       - key: ADMIN_TOKEN
         generateValue: true
       - key: ENCRYPTION_KEY

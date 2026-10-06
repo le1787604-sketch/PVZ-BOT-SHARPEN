@@ -34,8 +34,6 @@ export class ScanWorker {
   }
   if(count===0)throw new AppError('INCOMPLETE_VARIATIONS','Sản phẩm không có phân loại hợp lệ.');
   const duration=Date.now()-start;
-  const signature=values=>JSON.stringify((values||[]).map(v=>[String(v.id),v.name,Number(v.price),v.basePrice,v.priceKind,v.offer,v.url,v.productName]));
-  const changed=String(p.lowest_price??'')!==String(top[0]?.price??'')||p.lowest_variation!==(top[0]?.name??null)||signature(p.top3)!==signature(top);
   await write(async tx=>{
   const current=await tx.one?.("SELECT status,scan_interval FROM products WHERE id=$1 FOR UPDATE",[p.id]);
   if(tx.one&&current?.status!=='ACTIVE')return;
@@ -44,18 +42,14 @@ export class ScanWorker {
   if(!cached){await tx.query('UPDATE products SET last_scan_token=$2 WHERE id=$1',[p.id,scanToken]);
   await tx.query('DELETE FROM alert_watch WHERE product_id=$1 AND scan_token IS DISTINCT FROM $2',[p.id,scanToken]);}
   // Compact current snapshots: top three only. All variations were evaluated above.
-  if(changed){await tx.query('DELETE FROM variations WHERE product_id=$1',[p.id]);
-  for(const v of top)await tx.query('INSERT INTO variations(product_id,variation_key,name,price,url) VALUES($1,$2,$3,$4,$5)',[p.id,v.id,v.name,v.price,v.url]);}
-  if(changed&&!cached&&this.cfg.history&&available)await tx.query('INSERT INTO price_history(product_id,price) VALUES($1,$2)',[p.id,top[0].price]);
-  // Keep the live scan timestamp above; unchanged successful scans only need a
-  // periodic history sample, rather than another row every 10–20 seconds.
-  if(changed||p.last_status!==(cached?'CACHED':'SUCCESS'))await tx.query('INSERT INTO scan_history(product_id,duration_ms,variation_count,status) VALUES($1,$2,$3,$4)',[p.id,duration,count,cached?'CACHED':'SUCCESS']);
-  else await tx.query(`INSERT INTO scan_history(product_id,duration_ms,variation_count,status) SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM scan_history WHERE product_id=$1 AND created_at>now()-interval '15 minutes')`,[p.id,duration,count,cached?'CACHED':'SUCCESS']);
+  await tx.query('DELETE FROM variations WHERE product_id=$1',[p.id]);
+  for(const v of top)await tx.query('INSERT INTO variations(product_id,variation_key,name,price,url) VALUES($1,$2,$3,$4,$5)',[p.id,v.id,v.name,v.price,v.url]);
+  if(!cached&&this.cfg.history&&available)await tx.query('INSERT INTO price_history(product_id,price) VALUES($1,$2)',[p.id,top[0].price]);
+  await tx.query('INSERT INTO scan_history(product_id,duration_ms,variation_count,status) VALUES($1,$2,$3,$4)',[p.id,duration,count,cached?'CACHED':'SUCCESS']);
   // The cycle includes scanning and persistence; skip missed slots rather than catch up.
   const nextStart=nextScanAt(start,current?.scan_interval??p.scan_interval);
   await tx.query('UPDATE products SET next_scan_at=to_timestamp($2::double precision/1000.0) WHERE id=$1',[p.id,nextStart]);
   });
-  if(changed)await this.db.flush?.();
  }
 }
 export class StoreDiscoveryService {
@@ -112,7 +106,6 @@ export class ScanScheduler {
    else if((code==='TRANSIENT'||!e.code)&&job.attempts<(this.cfg.retries??2)+1)await q.retry(job,Math.min(300000,5000*2**Math.min(job.attempts,5)));
    else await q.finish(job);
    });
-   await this.db.flush?.();
   }finally{clearInterval(heartbeat);slot.state='IDLE';slot.job=null;}
  }
  async tick(){

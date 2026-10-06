@@ -102,10 +102,9 @@ export class AlertService {
     for(const r of recipients.filter(r=>r.active))await tx.query('INSERT INTO alert_deliveries(alert_id,chat_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[alert.id,r.chat_id]);
    });
    const deliveries=(await this.db.query("SELECT chat_id FROM alert_deliveries WHERE alert_id=$1 AND status='PENDING' ORDER BY chat_id",[alert.id])).rows;
-   await this.db.flush?.();
    for(const d of deliveries){if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
     const valid=async()=>{if(lost||telegramBotKey(this.telegram.cfg)!==botKey)return false;const member=await this.db.one('SELECT active FROM telegram_subscribers WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);return member?.active!==false&&(alert.payload.kind!=='reminder'||await this.reminderValid(alert));};
-    try{const id=await this.telegram.send(alert.payload,valid,d.chat_id);await this.db.query("UPDATE alert_deliveries SET status=$3,message_id=$4,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,id==null?'SKIPPED':'SENT',id]);await this.db.flush?.();}
+    try{const id=await this.telegram.send(alert.payload,valid,d.chat_id);await this.db.query("UPDATE alert_deliveries SET status=$3,message_id=$4,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,id==null?'SKIPPED':'SENT',id]);}
     catch(e){if(!e.permanent)throw e;await this.db.query("UPDATE alert_deliveries SET status='FAILED',error_message=$3 WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,String(e.message).slice(0,250)]);if(/blocked|deactivated|chat not found/i.test(e.message))await this.db.query('UPDATE telegram_subscribers SET active=false WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);}
    }
    if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
@@ -114,7 +113,7 @@ export class AlertService {
    await this.db.transaction(async tx=>{const sent=await tx.query("UPDATE alerts SET status=$3,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END,message_id=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2",[alert.id,token,status,summary.message_id]);if(sent.rowCount&&status==='SENT')await tx.query('UPDATE alert_watch SET last_sent_at=now(),pending_alert_id=NULL WHERE product_id=$1 AND variation_key=$2 AND price=$3',[alert.product_id,alert.variation_key,alert.price]);});this.error=status==='FAILED'?'Không gửi được cảnh báo đến người nhận.':null;
   }
   catch(e){if(e.code==='LEASE_LOST'||lost)return;this.error=e.message; await this.db.query("UPDATE alerts SET status=$3,available_at=now()+($4::int*interval '1 millisecond'),lease_token=NULL,lease_until=NULL,error_message=$5 WHERE id=$1 AND lease_token=$2",[alert.id,token,e.permanent?'FAILED':'PENDING',Math.min(e.retryMs||Math.max(1000,2**Math.min(alert.attempts,8)*1000),300000),String(e.message).slice(0,250)]);}
-  finally{clearInterval(heartbeat);try{await this.db.flush?.();}finally{this.active=null;}}
+  finally{clearInterval(heartbeat);this.active=null;}
  }
  async run(){this.running=true;while(this.running){try{await this.tick();}catch(e){this.error='Không truy cập được cơ sở dữ liệu cảnh báo.';}await sleep(150);}}
  stop(){this.running=false;}
