@@ -95,6 +95,8 @@ $('#request-details').addEventListener('toggle',async()=>{if(!$('#request-detail
 function showConnections(s){
  const h=s.health||{},t=s.telegramHealth||{};$('#telegram-menu-health').textContent=s.telegramMenu?.error?'Menu Telegram: '+s.telegramMenu.error:s.telegramMenu?.active?'Menu Telegram: đang hoạt động · thêm và sửa sản phẩm trên bot':'Menu Telegram: đang khởi động';
  $('#app-health').textContent=s.error?'Ứng dụng: '+s.error:'Ứng dụng: '+({HEALTHY:'hoạt động bình thường',DEGRADED:'đang giảm tải / kiểm tra lỗi',CHALLENGED:'tạm dừng lấy giá',VERIFY_REQUIRED:'cần xác minh phiên Lazada'}[s.healthState]||'đang kết nối');
+ if(s.storage?.mode==='MEMORY')$('#app-health').textContent+=' · Dùng bộ nhớ · lưu gộp '+s.storage.checkpointSeconds/60+' phút · đã lưu '+localTime(s.storage.lastSavedAt);
+ if(s.storage?.error)$('#app-health').textContent+=' · '+s.storage.error;
  $('#cookie-health').textContent=!s.cookieConfigured?'Cookie Lazada: chưa kết nối':s.blocked?'Cookie Lazada: cần đăng nhập / xác minh lại':h.latest_scan_status==='SUCCESS'?'Cookie Lazada: đã lấy giá thành công · '+localTime(h.last_scan_success):h.latest_scan_status?'Cookie Lazada: đã lưu · lượt quét gần nhất bị lỗi':'Cookie Lazada: đã lưu · chưa kiểm tra bằng lượt quét';
  $('#cookie-health').className='connection-state '+(!s.cookieConfigured||s.blocked?'warning':h.latest_scan_status==='SUCCESS'?'good':'warning');
  const lastSent=h.last_telegram_test;

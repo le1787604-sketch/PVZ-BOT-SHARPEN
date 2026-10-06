@@ -10,7 +10,7 @@ export class Database {
  }
  async migrate() { const sql=await readFile(new URL('./schema.sql',import.meta.url),'utf8'); if(this.client.exec)await this.client.exec(sql);else await this.query(sql); }
  async one(sql,params=[]) { return (await this.query(sql,params)).rows[0]; }
- async product(id) { return this.one('SELECT id,lazada_product_id,normalized_url,fetch_url,affiliate_url,name,min_price,max_price,scan_interval,status,source_store_name,telegram_draft FROM products WHERE id=$1',[id]); }
+ async product(id) { return this.one('SELECT id,lazada_product_id,normalized_url,fetch_url,affiliate_url,name,min_price,max_price,scan_interval,status,source_store_name,telegram_draft,lowest_price,lowest_variation,top3,last_status FROM products WHERE id=$1',[id]); }
  async upsertProduct(p) {
    const inserted=await this.one(`INSERT INTO products(lazada_product_id,normalized_url,name,min_price,max_price,scan_interval,source,source_store_name,fetch_url,affiliate_url)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING id`,[p.lazada_product_id,p.normalized_url,p.name||'Đang lấy tên…',p.min_price??null,p.max_price??null,p.scan_interval||30,p.source||'MANUAL',p.source_store_name??null,p.fetch_url??p.normalized_url,p.affiliate_url??null]);

@@ -17,6 +17,10 @@ services:
         sync: false
       - key: DATABASE_SSL
         value: "true"
+      - key: ENABLE_MEMORY_RUNTIME
+        value: "true"
+      - key: DATABASE_CHECKPOINT_SECONDS
+        value: "900"
       - key: ADMIN_TOKEN
         generateValue: true
       - key: ENCRYPTION_KEY

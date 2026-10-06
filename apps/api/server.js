@@ -3,6 +3,7 @@ import { randomBytes,createHmac,timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Database } from '../../packages/database/index.js';
+import { MemoryDatabase } from '../../packages/database/memory.js';
 import { DurableQueue } from '../../packages/queue/index.js';
 import { HttpSession,LazadaAdapter,decryptCookie,encryptCookie } from '../../packages/lazada/index.js';
 import { TelegramService,AlertService } from '../../packages/telegram/index.js';
@@ -13,6 +14,13 @@ const webRoot=fileURLToPath(new URL('../web/',import.meta.url));
 const safeEqual=(a,b)=>{const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y);};
 export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>true}) {
  const app=express();app.disable('x-powered-by');app.set('trust proxy',1);app.use(express.json({limit:'16kb'}));
+ // Administrative changes are acknowledged only after a durable checkpoint.
+ app.use('/api',(req,res,next)=>{
+  if(db.flush&&!['GET','HEAD'].includes(req.method)&&!['/login','/logout'].includes(req.path)){
+   const json=res.json.bind(res);res.json=body=>{res.json=json;if(res.statusCode>=400)return json(body);db.flush().then(()=>json(body)).catch(next);return res;};
+  }
+  next();
+ });
  app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"});next();});
  app.get('/healthz',(req,res)=>res.json({ok:true}));
  app.get('/readyz',(req,res)=>res.status(ready()?200:503).json({ok:ready()}));
@@ -46,7 +54,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
   const [dashboard,health,telegram]=await Promise.all([db.dashboard(),db.one(`SELECT (SELECT created_at FROM scan_history WHERE status='SUCCESS' ORDER BY created_at DESC LIMIT 1) AS last_scan_success,(SELECT status FROM scan_history ORDER BY created_at DESC LIMIT 1) AS latest_scan_status,(SELECT created_at FROM scan_history ORDER BY created_at DESC LIMIT 1) AS latest_scan_at,(SELECT min(next_scan_at) FROM products WHERE status='ACTIVE') AS next_scan_at,(SELECT sent_at FROM alerts WHERE status='SENT' ORDER BY sent_at DESC LIMIT 1) AS last_telegram_sent,(SELECT value FROM settings WHERE key='telegram_last_test') AS last_telegram_test`),checkTelegramHealth()]);
   const traffic=adapter.session.traffic?.status(),state=scheduler.status();
   const healthState=traffic?.verifyRequired||traffic?.blocked==='AUTH_ERROR'?'VERIFY_REQUIRED':traffic?.blocked?'CHALLENGED':state.error||state.pressure||traffic?.loggingError||traffic?.metrics.errorRate>.2||alerts.error?'DEGRADED':'HEALTHY';
-  res.json({...state,...dashboard,serverTime:Date.now(),health,healthState,lazadaTraffic:traffic,productCache:adapter.cache?.status(),telegramHealth:telegram,telegramMenu:menu?.status(),telegramConfigured:Boolean(cfg.telegramToken&&cfg.chatId),telegramError:alerts.error,cookieConfigured:Boolean(adapter.session.cookie)});
+  res.json({...state,...dashboard,storage:db.status?.()||{mode:'DIRECT'},serverTime:Date.now(),health,healthState:db.error?'DEGRADED':healthState,lazadaTraffic:traffic,productCache:adapter.cache?.status(),telegramHealth:telegram,telegramMenu:menu?.status(),telegramConfigured:Boolean(cfg.telegramToken&&cfg.chatId),telegramError:alerts.error,cookieConfigured:Boolean(adapter.session.cookie)});
  });
  app.get('/api/lazada/requests',async(req,res)=>res.json((await db.query('SELECT created_at,kind,item_id,sku_id,http_status,response_bytes,latency_ms,outcome FROM lazada_requests ORDER BY id DESC LIMIT 30')).rows));
  app.get('/api/products',async(req,res)=>{
@@ -142,7 +150,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
 function validId(value){if(!/^\d+$/.test(String(value))||Number(value)<1)throw new AppError('INVALID_ID','Mã sản phẩm không hợp lệ.');return value;}
 export async function main(){
  const cfg=config();let initialized=false,closing=false,menuTask=null;
- const db=Database.open(cfg),queue=new DurableQueue(db),session=new HttpSession(cfg,decryptCookie(process.env.LAZADA_COOKIE_ENCRYPTED,process.env.ENCRYPTION_KEY));
+ const durable=Database.open(cfg),db=cfg.memoryRuntime?new MemoryDatabase(durable,cfg.checkpointMs):durable,queue=new DurableQueue(db),session=new HttpSession(cfg,decryptCookie(process.env.LAZADA_COOKIE_ENCRYPTED,process.env.ENCRYPTION_KEY));
  const adapter=new LazadaAdapter(session),alerts=new AlertService(db,new TelegramService(cfg));
  const menu=new TelegramMenu(db,alerts.telegram,adapter);
  const worker=new ScanWorker(db,adapter,alerts,cfg),discovery=new StoreDiscoveryService(db,queue,adapter),scheduler=new ScanScheduler(db,queue,worker,discovery,cfg);
@@ -164,13 +172,13 @@ export async function main(){
    const totals=await db.one('SELECT * FROM lazada_metrics WHERE id=1');
    session.traffic.metrics={total:Number(totals.total),success:Number(totals.success),challenges:Number(totals.challenges),http429:Number(totals.http429),http5xx:Number(totals.http5xx),networkErrors:Number(totals.network_errors),authErrors:Number(totals.auth_errors)};
    session.traffic.window=(await db.query("SELECT created_at AS at,http_status AS status,latency_ms AS \"latencyMs\",outcome FROM lazada_requests WHERE created_at>now()-interval '5 minutes' ORDER BY id DESC LIMIT 1000")).rows;
-   session.traffic.onPolicy=async state=>db.transaction(async tx=>{
+   session.traffic.onPolicy=async state=>{await db.transaction(async tx=>{
     if(state.blocked)await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[state.blocked]);
     else await tx.query("DELETE FROM settings WHERE key='lazada_blocked'");
     await tx.query("INSERT INTO settings(key,value) VALUES('lazada_cooldown_until',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[String(state.cooldownUntil)]);
     await tx.query("INSERT INTO settings(key,value) VALUES('lazada_circuit',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[JSON.stringify({circuit:state.circuit,probeAt:state.probeAt,probeAttempts:state.probeAttempts,verifyRequired:state.verifyRequired})]);
     if(state.blocked)adapter.cache.clear();
-   });
+   });await db.flush?.();};
    session.traffic.onEvent=async e=>{
     await db.transaction(async tx=>{
      await tx.query('INSERT INTO lazada_requests(created_at,kind,item_id,sku_id,http_status,response_bytes,latency_ms,outcome) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[e.at,e.kind,e.itemId,e.skuId,e.status,e.bytes,e.latencyMs,e.outcome]);

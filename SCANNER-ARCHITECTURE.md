@@ -39,3 +39,9 @@ Giới hạn bộ nhớ 512 MB là ngưỡng cấu hình cho bộ bảo vệ, kh
 ## Trạng thái bàn giao
 
 Đã dựng và kiểm tra cú pháp bằng `npm run build`. Chưa chạy lại bộ kiểm thử tự động cho thay đổi này.
+# Chế độ tiết kiệm database
+
+Lịch, hàng đợi, giá và dashboard mặc định làm việc với bản PostgreSQL trong
+RAM; chỉ lưu các hàng thay đổi về database bên ngoài khi giá đổi, có thao tác
+người dùng/cảnh báo, trạng thái bảo vệ thay đổi hoặc checkpoint 15 phút.
+Chi tiết và giới hạn một instance: [MEMORY-RUNTIME.md](MEMORY-RUNTIME.md).
