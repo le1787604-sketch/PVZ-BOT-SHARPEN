@@ -2,7 +2,11 @@ import pg from 'pg';
 import { readFile } from 'node:fs/promises';
 export class Database {
  constructor(client) { this.client = client; }
- static open(cfg) { return new Database(new pg.Pool({ connectionString:cfg.databaseUrl,max:5, idleTimeoutMillis:30000,connectionTimeoutMillis:5000, ssl:cfg.dbSsl?{rejectUnauthorized:true}:false })); }
+ static open(cfg) {
+  let connectionString=cfg.databaseUrl;
+  if(connectionString){const url=new URL(connectionString);if(['prefer','require','verify-ca'].includes(url.searchParams.get('sslmode'))&&url.searchParams.get('uselibpqcompat')!=='true'){url.searchParams.set('sslmode','verify-full');connectionString=url.href;}}
+  return new Database(new pg.Pool({connectionString,max:2,idleTimeoutMillis:30000,connectionTimeoutMillis:5000,ssl:cfg.dbSsl?{rejectUnauthorized:true}:false}));
+ }
  async query(sql,params=[]) { const result=await this.client.query(sql,params);return {...result,rowCount:result.rowCount??result.affectedRows}; }
  async transaction(fn) {
   if(this.client.transaction) return this.client.transaction(tx=>fn(new Database(tx)));

@@ -155,7 +155,7 @@ export async function main(){
  const menu=new TelegramMenu(db,alerts.telegram,adapter);
  const worker=new ScanWorker(db,adapter,alerts,cfg),discovery=new StoreDiscoveryService(db,queue,adapter),scheduler=new ScanScheduler(db,queue,worker,discovery,cfg);
  const app=createApp({db,cfg,scheduler,adapter,alerts,menu,ready:()=>initialized});
- const server=app.listen(Number(process.env.PORT||3000),process.env.HOST||'0.0.0.0',()=>console.log('Price Hunter is listening.'));
+ const server=app.listen(Number(process.env.PORT||3000),process.env.RENDER?'0.0.0.0':process.env.HOST||'0.0.0.0',()=>console.log('Price Hunter is listening.'));
  server.keepAliveTimeout=65000;
  if(!cfg.databaseUrl||!cfg.adminToken){console.error('Configure DATABASE_URL and ADMIN_TOKEN before starting workers.');}
  else {

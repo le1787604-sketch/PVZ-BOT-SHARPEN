@@ -5,6 +5,13 @@ phục vụ toàn bộ lịch quét, giá hiện tại, hàng đợi, dashboard 
 kiểm tra định kỳ. Database từ `DATABASE_URL` là nơi lưu bền vững và nạp lại
 trạng thái lúc khởi động. Dependency PGlite được cài trong production.
 
+Bản sửa cho Render 512 MB dùng filesystem tạm trên máy chủ thay vì giữ toàn
+bộ file PostgreSQL trong RAM. Bộ nhớ WASM khởi tạo 32 MiB, work_mem 1 MiB,
+maintenance_work_mem 8 MiB. Đây là cache cục bộ, không cần mua persistent disk;
+sau restart luôn nạp lại từ Neon. Giá và lịch vẫn được phục vụ cục bộ, không
+đọc Neon theo từng lượt quét. Chế độ này giảm phần file trong RAM nhưng không
+đặt giới hạn cứng toàn bộ RAM của tiến trình; cần theo dõi số đo thật trên Render.
+
 ## Khi nào truy cập database bên ngoài
 
 - Khởi động: cập nhật schema rồi nạp snapshot nhất quán của dữ liệu.

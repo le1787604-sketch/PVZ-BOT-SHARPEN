@@ -12,7 +12,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_OPTIONS
-        value: --max-old-space-size=192
+        value: --max-old-space-size=128
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_SSL

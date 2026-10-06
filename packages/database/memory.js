@@ -1,6 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile,mkdtemp,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Database } from './index.js';
 
 // One application instance owns this working copy. PostgreSQL remains the
@@ -37,10 +39,15 @@ export class MemoryDatabase extends Database {
  async migrate(){
   if(this.initialized)return;
   await this.remote.migrate();
-  this.memory=new PGlite();await this.memory.waitReady;
-  const schema=await readFile(new URL('./schema.sql',import.meta.url),'utf8');await this.memory.exec(schema);
+  // Keep Postgres's filesystem off the WASM heap. The working copy is still
+  // local/ephemeral; Neon remains the durable source and checkpoint target.
+  this.tempDirectory=await mkdtemp(path.join(tmpdir(),'price-hunter-'));
+  this.memory=new PGlite({dataDir:this.tempDirectory,initialMemory:32*1024*1024});
   let bytes=0;
   try{
+   await this.memory.waitReady;
+   await this.memory.exec("SET work_mem='1MB'; SET maintenance_work_mem='8MB'; SET temp_buffers='1MB'; SET jit=off;");
+   const schema=await readFile(new URL('./schema.sql',import.meta.url),'utf8');await this.memory.exec(schema);
    // A repeatable-read snapshot prevents half-loaded product/alert relationships.
    await this.remote.transaction(async remote=>{
     await remote.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
@@ -63,7 +70,7 @@ export class MemoryDatabase extends Database {
    }
    this.client=this.facade(this.memory);this.initialized=true;this.lastSavedAt=new Date().toISOString();
    this.timer=setInterval(()=>this.flush().catch(()=>{}),this.intervalMs);this.timer.unref();
-  }catch(error){await this.memory.close();this.memory=null;throw error;}
+  }catch(error){try{await this.memory.close();}finally{this.memory=null;await this.removeWorkingCopy();}throw error;}
  }
  upsertSql(table){
   const keys=tables[table],updates=this.columns.get(table).filter(c=>!keys.includes(c));
@@ -100,6 +107,12 @@ export class MemoryDatabase extends Database {
    this.lastSavedAt=new Date().toISOString();this.error=null;
   }catch(error){this.error='Chưa lưu được dữ liệu. Bot giữ thay đổi trong bộ nhớ và sẽ thử lại.';throw error;}
  }
- status(){return {mode:'MEMORY',checkpointSeconds:this.intervalMs/1000,lastSavedAt:this.lastSavedAt,pendingTables:this.dirty.size,error:this.error};}
- async close(){clearInterval(this.timer);await this.flush();await this.memory?.close();await this.remote.close();}
+ status(){return {mode:'MEMORY',workingStorage:'LOCAL_TEMP',checkpointSeconds:this.intervalMs/1000,lastSavedAt:this.lastSavedAt,pendingTables:this.dirty.size,error:this.error};}
+ async removeWorkingCopy(){
+  if(!this.tempDirectory)return;
+  const directory=path.resolve(this.tempDirectory),parent=path.resolve(tmpdir());
+  if(path.dirname(directory)!==parent||!path.basename(directory).startsWith('price-hunter-'))throw new Error('Unsafe working-copy cleanup path');
+  await rm(directory,{recursive:true,force:true});this.tempDirectory=null;
+ }
+ async close(){clearInterval(this.timer);await this.flush();await this.memory?.close();await this.removeWorkingCopy();await this.remote.close();}
 }
