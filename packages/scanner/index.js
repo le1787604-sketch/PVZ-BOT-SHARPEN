@@ -90,6 +90,7 @@ export class ScanScheduler {
   try{if(job.kind==='SCAN')await lease.run(tx=>tx.query("UPDATE products SET last_scan_started_at=now() WHERE id=$1 AND status='ACTIVE'",[job.ref_id]));const more=job.kind==='SCAN'?(await this.worker.scan(job.ref_id,lease),false):await this.discovery.page(job.ref_id,lease);await this.queue.finish(job,more);}
   catch(e){
    if(e.code==='LEASE_LOST'||lost)return;
+   if(e.code==='NIGHT_PAUSED'){await this.queue.withLease(job,async tx=>{const end=scanWindow().endAt||Date.now()+1000;await new DurableQueue(tx).retry(job,Math.max(1000,end-Date.now()));if(job.kind==='SCAN')await tx.query('UPDATE products SET next_scan_at=GREATEST(next_scan_at,to_timestamp($2::double precision/1000.0)) WHERE id=$1',[job.ref_id,end]);});return;}
    const code=e.code||'SCAN_ERROR';const blocked=['AUTH_ERROR','BLOCKED'].includes(code);
    await this.queue.withLease(job,async tx=>{
    if(blocked){this.blocked=code;await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[code]);}
@@ -109,6 +110,7 @@ export class ScanScheduler {
  }
  async tick(){
   const window=scanWindow();if(this.nightMode!==window.active){await this.queue.applyScanWindow(window);this.nightMode=window.active;}
+  if(window.active)return;
   await this.queue.recover();this.queueMetrics=await this.queue.metrics();
   const traffic=this.worker.adapter.session?.traffic;
   this.guard.sample(undefined,undefined,{...traffic?.status().metrics,oldestAgeSeconds:Number(this.queueMetrics.oldest_scan_age_seconds)});

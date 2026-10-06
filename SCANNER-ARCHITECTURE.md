@@ -12,7 +12,7 @@
 
 ## Lịch và bộ nhớ đệm
 
-Hằng ngày, theo giờ Việt Nam (UTC+07), từ 00:30 đến trước 06:30 các lượt quét tự động giãn tối thiểu một giờ. Chu kỳ ban ngày được giữ nguyên trong sản phẩm; sau 06:30 tự khôi phục. Lượt đang chạy được phép hoàn tất, không chạy bù. Lượt quét thủ công và bước lấy tên sản phẩm mới vẫn được phép. Tìm cửa hàng tự động tạm nghỉ trong khung ban đêm. Chu kỳ vốn dài hơn một giờ không bị rút ngắn. Lịch dùng UTC+07 rõ ràng, không phụ thuộc múi giờ của máy chủ.
+Hằng ngày, theo giờ Việt Nam (UTC+07), từ 00:30 đến trước 06:30 ngừng săn giá: không nhận job quét, không tìm cửa hàng, không thử kết nối Lazada, không bắt đầu yêu cầu Lazada mới và không bắt đầu gửi cảnh báo/tin nhắc giá. Yêu cầu đã gửi trước mốc nghỉ được phép hoàn tất; nếu còn bước lấy dữ liệu thì trả công việc về hàng đợi đến sáng, không ghi thành lỗi quét. Chu kỳ ban ngày được giữ nguyên; từ 06:30 tự tiếp tục nếu phiên không bị chặn. Thêm sản phẩm/quét thủ công trong khung nghỉ được xếp chờ tới sáng. Scheduler và consumer cảnh báo nghỉ đọc database trong khung này; thao tác web và tin nhắn Telegram vẫn có thể sử dụng database. Lịch dùng UTC+07 rõ ràng, không phụ thuộc múi giờ máy chủ; không cam kết không tiêu tốn Neon khi người dùng còn tương tác.
 
 Thứ tự: thủ công (1), làm mới giá đạt ngưỡng (2), quá hạn ít nhất một chu kỳ (3), quét định kỳ (4), tìm cửa hàng (5). Một sản phẩm chỉ có một job đang chờ/chạy. Chỉ sản phẩm đến hạn mới được lên lịch. Hai worker xử lý công việc, nhưng mọi yêu cầu Lazada được gửi tuần tự qua một đường dùng chung, kể cả yêu cầu thử lại và mở link ngắn.
 

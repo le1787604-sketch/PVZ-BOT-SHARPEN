@@ -3,6 +3,7 @@ import { fetch } from 'undici';
 import { sleep } from '../shared/index.js';
 import { AppError } from '../shared/index.js';
 import { priceMatches } from '../shared/index.js';
+import { scanWindow } from '../shared/scan-window.js';
 const money=n=>new Intl.NumberFormat('vi-VN').format(Number(n))+'đ';
 export const telegramBotKey=cfg=>createHash('sha256').update(cfg.telegramToken||'').digest('hex').slice(0,20);
 export function alertText(p) {
@@ -81,6 +82,7 @@ export class AlertService {
   return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
  }
  async tick(){
+  if(scanWindow().active)return;
   if(this.active)return;
   if(!this.reminderScheduleAt||Date.now()-this.reminderScheduleAt>=1000){await this.scheduleReminder();this.reminderScheduleAt=Date.now();}
   const token=randomUUID();

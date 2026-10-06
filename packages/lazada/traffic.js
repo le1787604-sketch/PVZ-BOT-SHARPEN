@@ -1,13 +1,14 @@
 import { AppError,sleep } from '../shared/index.js';
+import { scanWindow } from '../shared/scan-window.js';
 
 // One shared request lane covers product pages, price data, discovery and retries.
 export class LazadaTraffic {
  constructor(cfg){this.cfg=cfg;this.tail=Promise.resolve();this.waiting=0;this.active=0;this.nextStart=0;this.cooldownUntil=0;this.blocked=null;this.closed=false;this.failures=0;this.sequence=0;this.starts=[];this.recent=[];this.window=[];this.onEvent=null;this.onPolicy=null;this.loggingError=false;this.circuit='CLOSED';this.probeAt=0;this.probeAttempts=0;this.probeActive=false;this.verifyRequired=false;this.metrics={total:0,success:0,challenges:0,http429:0,http5xx:0,networkErrors:0,authErrors:0};}
- assertOpen(probe=false){if(this.closed)throw new AppError('STOPPED','Ứng dụng đang dừng.');if(this.blocked&&!(probe&&this.circuit==='HALF_OPEN'&&!this.probeActive))throw new AppError(this.blocked,'Lazada đang tạm dừng để xác minh.');}
+ assertOpen(probe=false){if(this.closed)throw new AppError('STOPPED','Ứng dụng đang dừng.');if(scanWindow().active)throw new AppError('NIGHT_PAUSED','Đang nghỉ săn giá từ 00:30 đến 06:30. Công việc sẽ tiếp tục sau 06:30.');if(this.blocked&&!(probe&&this.circuit==='HALF_OPEN'&&!this.probeActive))throw new AppError(this.blocked,'Lazada đang tạm dừng để xác minh.');}
  async waitTurn(probe=false){for(;;){this.assertOpen(probe);const remaining=Math.max(this.nextStart,this.cooldownUntil)-Date.now();if(remaining<=0)return;await sleep(Math.min(remaining,500));}}
  async persist(){if(this.onPolicy)await this.onPolicy({blocked:this.blocked,cooldownUntil:this.cooldownUntil,circuit:this.circuit,probeAt:this.probeAt,probeAttempts:this.probeAttempts,verifyRequired:this.verifyRequired});}
  async block(code='BLOCKED'){this.blocked=code;this.circuit='OPEN';this.verifyRequired=code==='AUTH_ERROR'||this.probeAttempts>=3;if(!this.probeAt||this.probeAt<=Date.now())this.probeAt=Date.now()+Math.min(3600000,(this.cfg.lazadaCircuitCooldown??900000)*2**this.probeAttempts);await this.persist();}
- canProbe(){return !this.closed&&this.blocked==='BLOCKED'&&this.circuit==='OPEN'&&!this.verifyRequired&&Date.now()>=this.probeAt&&!this.active&&!this.waiting;}
+ canProbe(){return !scanWindow().active&&!this.closed&&this.blocked==='BLOCKED'&&this.circuit==='OPEN'&&!this.verifyRequired&&Date.now()>=this.probeAt&&!this.active&&!this.waiting;}
  async beginProbe(){if(!this.canProbe())return false;this.circuit='HALF_OPEN';this.probeAttempts++;try{await this.persist();return true;}catch(error){this.circuit='OPEN';this.probeAttempts--;throw error;}}
  async finishProbe(ok){if(ok){await this.resume();return;}this.circuit='OPEN';this.probeAt=0;await this.block(this.blocked||'BLOCKED');}
  async resume(){this.blocked=null;this.circuit='CLOSED';this.probeAt=0;this.probeAttempts=0;this.probeActive=false;this.verifyRequired=false;this.failures=0;this.cooldownUntil=0;this.nextStart=Date.now()+(this.cfg.lazadaGap??2000);await this.persist();}

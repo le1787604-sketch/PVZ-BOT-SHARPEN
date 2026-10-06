@@ -15,10 +15,10 @@ export class DurableQueue {
   await this.db.transaction(async tx=>{
    const previous=await tx.one("SELECT value FROM settings WHERE key='night_scan_active'");
    if(window.active){
-    await tx.query("UPDATE jobs j SET available_at=GREATEST(j.available_at,LEAST(to_timestamp($1::double precision/1000.0),GREATEST(p.next_scan_at,COALESCE(p.last_scan_started_at,p.last_scan_at,now())+(GREATEST(p.scan_interval,3600)*interval '1 second')))) FROM products p WHERE j.kind='SCAN' AND j.ref_id=p.id AND j.status='PENDING' AND j.priority>1 AND NOT p.telegram_draft",[window.endAt]);
-    await tx.query(`UPDATE products SET next_scan_at=LEAST(to_timestamp($1::double precision/1000.0),GREATEST(next_scan_at,COALESCE(last_scan_started_at,last_scan_at,now())+(GREATEST(scan_interval,3600)*interval '1 second'))) WHERE status='ACTIVE' AND NOT telegram_draft`,[window.endAt]);
+    await tx.query("UPDATE jobs SET available_at=GREATEST(available_at,to_timestamp($1::double precision/1000.0)) WHERE status='PENDING'",[window.endAt]);
+    await tx.query("UPDATE products SET next_scan_at=GREATEST(next_scan_at,to_timestamp($1::double precision/1000.0)) WHERE status='ACTIVE'",[window.endAt]);
    }else if(previous?.value==='true'){
-    await tx.query("UPDATE jobs j SET available_at=now() FROM products p WHERE j.kind='SCAN' AND j.ref_id=p.id AND j.status='PENDING' AND j.priority>1 AND p.status='ACTIVE' AND p.error_code IS NULL");
+    await tx.query("UPDATE jobs j SET available_at=now() FROM products p WHERE j.kind='SCAN' AND j.ref_id=p.id AND j.status='PENDING' AND p.status='ACTIVE' AND p.error_code IS NULL");
     await tx.query("UPDATE products SET next_scan_at=now() WHERE status='ACTIVE' AND NOT telegram_draft AND error_code IS NULL");
    }
    await tx.query("INSERT INTO settings(key,value) VALUES('night_scan_active',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[String(window.active)]);
@@ -31,8 +31,9 @@ export class DurableQueue {
  }
  async metrics(){return this.db.one(`SELECT count(*) FILTER (WHERE status='PENDING')::int AS pending,count(*) FILTER (WHERE status='RUNNING')::int AS running,COALESCE(EXTRACT(EPOCH FROM now()-min(created_at) FILTER (WHERE status='PENDING')),0)::double precision AS oldest_age_seconds,COALESCE(EXTRACT(EPOCH FROM now()-min(created_at) FILTER (WHERE status='PENDING' AND kind='SCAN')),0)::double precision AS oldest_scan_age_seconds FROM jobs WHERE status IN ('PENDING','RUNNING')`);}
  async claim(discoveryAllowed=true) {
-  return this.db.one(`WITH candidate AS (SELECT id FROM jobs j WHERE status='PENDING' AND available_at<=now() AND ($1::boolean OR kind<>'DISCOVERY') AND (NOT $3::boolean OR j.kind<>'SCAN' OR j.priority=1 OR EXISTS(SELECT 1 FROM products p WHERE p.id=j.ref_id AND (p.telegram_draft OR COALESCE(p.last_scan_started_at,p.last_scan_at) IS NULL OR COALESCE(p.last_scan_started_at,p.last_scan_at)+(GREATEST(p.scan_interval,3600)*interval '1 second')<=now()))) ORDER BY priority,available_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
-   UPDATE jobs j SET status='RUNNING',lease_token=$2,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.*`,[discoveryAllowed,randomUUID(),scanWindow().active]);
+  if(scanWindow().active)return null;
+  return this.db.one(`WITH candidate AS (SELECT id FROM jobs WHERE status='PENDING' AND available_at<=now() AND ($1::boolean OR kind<>'DISCOVERY') ORDER BY priority,available_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
+   UPDATE jobs j SET status='RUNNING',lease_token=$2,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.*`,[discoveryAllowed,randomUUID()]);
  }
  async withLease(job,fn) {
   return this.db.transaction(async tx=>{
