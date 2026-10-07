@@ -58,12 +58,15 @@ export class AlertService {
  constructor(db,telegram){this.db=db;this.telegram=telegram;this.running=false;this.active=null;this.error=null;}
  async reserve(product,v,top,elapsed,db=this.db,scanToken=null) {
   const payload={name:product.name,imageUrl:product.image_url||v.imageUrl||null,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
-  await db.query(`INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
+  return db.one(`WITH confirmed AS (INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
    VALUES($1,$2,$3,$4::jsonb,$5,(SELECT max(sent_at) FROM alerts WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND status='SENT'))
    ON CONFLICT(product_id,variation_key) DO UPDATE SET price=EXCLUDED.price,payload=EXCLUDED.payload,scan_token=EXCLUDED.scan_token,confirmed_at=now(),
    last_sent_at=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.last_sent_at ELSE EXCLUDED.last_sent_at END,
-   pending_alert_id=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.pending_alert_id ELSE NULL END`,[product.id,v.id,v.price,JSON.stringify(payload),scanToken]);
-  return db.one(`INSERT INTO alerts(product_id,variation_key,price,fingerprint,payload) VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[product.id,v.id,v.price,`${product.id}:${v.id}:${v.price}`,JSON.stringify(payload)]);
+   pending_alert_id=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.pending_alert_id ELSE NULL END
+   RETURNING product_id)
+   INSERT INTO alerts(product_id,variation_key,price,fingerprint,payload)
+   SELECT $1,$2,$3,$6,$4::jsonb FROM confirmed WHERE NOT EXISTS(SELECT 1 FROM alerts WHERE fingerprint=$6)
+   ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[product.id,v.id,v.price,JSON.stringify(payload),scanToken,`${product.id}:${v.id}:${v.price}`]);
  }
  async scheduleReminder(){
   if(!this.db.transaction)return;

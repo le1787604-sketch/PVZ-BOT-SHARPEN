@@ -20,7 +20,15 @@ Lượt đo trước thay đổi: 6 sản phẩm, gặp xác minh sau 7 phút 26
 
 ## Quay lại
 
-Để dùng lại luồng quét cũ ngay: đặt `ENABLE_METADATA_CACHE=false` trong cấu hình của máy chủ rồi khởi động lại. Không cần đổi database.
+### Đợt tiếp theo: lưu kết quả và cảnh báo
+
+- Kết quả giá và các cảnh báo của cùng lượt quét được lưu trong một giao dịch có kiểm tra quyền xử lý job. Nếu giao dịch lỗi, chúng cùng rollback.
+- Đọc lại trạng thái, ngưỡng giá, link affiliate và cờ sản phẩm nháp dưới khóa sản phẩm trước khi tạo cảnh báo. Sản phẩm đang nhập dở không gửi cảnh báo; sản phẩm đã tạm dừng không ghi kết quả lượt đang chạy.
+- Cập nhật top ba phân loại bằng một câu SQL gộp; chỉ ghi lại hàng có tên, giá hoặc URL thay đổi, và chỉ xóa phân loại không còn trong top ba.
+- Gộp xác nhận giá đạt ngưỡng và tạo cảnh báo vào một câu SQL. Fingerprint đã có không tạo thêm cảnh báo đầu tiên; xác nhận mới vẫn được cập nhật để phục vụ tin nhắc sau 30 giây.
+- Đây là giảm thao tác database. Mỗi lượt mới vẫn đọc giá từng SKU; database vẫn có đọc/ghi lịch và log, nên không thể kết luận Neon ngủ khi giá không đổi.
+
+Để dùng lại cách tải HTML mỗi lượt: đặt `ENABLE_METADATA_CACHE=false` trong cấu hình của máy chủ rồi khởi động lại. Không cần đổi database. Công tắc này chỉ tắt cache metadata; muốn bỏ cả tối ưu lưu kết quả, revert commit của đợt lưu kết quả.
 
 Để quay lại toàn bộ mã nguồn: dùng tag trên làm đối chiếu và revert commit tối ưu. Không reset hoặc xóa dữ liệu sản phẩm. Các thay đổi phát sinh sau commit tối ưu phải được kiểm tra trước khi khôi phục toàn bộ mã.
 

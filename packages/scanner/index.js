@@ -24,28 +24,33 @@ export class ScanWorker {
  async scan(id,lease){
   const write=fn=>lease?lease.run(fn):this.db.transaction?this.db.transaction(fn):fn(this.db);
   const p=await this.db.product(id);if(!p||p.status!=='ACTIVE')return;
-  const start=Date.now(),top=[],matches=[],scanToken=randomUUID();let count=0,available=0,cached=false,observedAt=null;
+  const start=Date.now(),top=[],freshVariations=[],scanToken=randomUUID();let count=0,available=0,cached=false,observedAt=null;
   for await(const v of this.adapter.scan(p)) {
    count++;cached=v.cached===true;observedAt=v.observedAt??null; if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
    if(v.available===false)continue;available++;keepTop3(top,v);
-   if(!cached&&priceMatches(v.price,p.min_price,p.max_price))matches.push(v);
-   // Yield naturally through outbox DB IO, and periodically for large no-match products.
+   if(!cached)freshVariations.push(v);
+   // Let other work run while processing products with many variations.
    if(count%25===0) await sleep(0);
   }
   if(count===0)throw new AppError('INCOMPLETE_VARIATIONS','Sản phẩm không có phân loại hợp lệ.');
-  for(const v of matches)await write(tx=>this.alerts.reserve(p,v,top,Date.now()-start,tx,scanToken));
-  const duration=Date.now()-start;
+  let duration=Date.now()-start;
   await write(async tx=>{
-  const current=await tx.one?.("SELECT status,scan_interval FROM products WHERE id=$1 FOR UPDATE",[p.id]);
+  const current=await tx.one?.("SELECT status,scan_interval,min_price,max_price,affiliate_url,telegram_draft FROM products WHERE id=$1 FOR UPDATE",[p.id]);
   if(tx.one&&current?.status!=='ACTIVE')return;
-  if(p.image_url)await tx.query('UPDATE products SET image_url=$2 WHERE id=$1',[p.id,p.image_url]);
-  await tx.query(`UPDATE products SET name=$2,lowest_price=$3,lowest_variation=$4,top3=$5::jsonb,last_scan_at=to_timestamp($7::double precision/1000.0),last_scan_duration=$6,error_code=NULL,error_message=NULL,consecutive_errors=0,last_status=$8,priority=4,updated_at=now() WHERE id=$1`,[p.id,p.name,top[0]?.price??null,top[0]?.name??null,JSON.stringify(top),duration,observedAt??Date.now(),cached?'CACHED':'SUCCESS']);
-  if(p.telegram_draft)await tx.query("UPDATE products SET status='PAUSED' WHERE id=$1 AND telegram_draft",[p.id]);
-  if(!cached){await tx.query('UPDATE products SET last_scan_token=$2 WHERE id=$1',[p.id,scanToken]);
+  if(current)Object.assign(p,current);
+  if(!p.telegram_draft)for(const v of freshVariations){
+   if(priceMatches(v.price,p.min_price,p.max_price))await this.alerts.reserve(p,v,top,duration,tx,scanToken);
+  }
+  duration=Date.now()-start;
+  await tx.query(`UPDATE products SET name=$2,lowest_price=$3,lowest_variation=$4,top3=$5::jsonb,last_scan_at=to_timestamp($7::double precision/1000.0),last_scan_duration=$6,error_code=NULL,error_message=NULL,consecutive_errors=0,last_status=$8,priority=4,updated_at=now(),image_url=COALESCE($9,image_url),last_scan_token=CASE WHEN $10 THEN last_scan_token ELSE $11 END,status=CASE WHEN telegram_draft THEN 'PAUSED' ELSE status END WHERE id=$1`,[p.id,p.name,top[0]?.price??null,top[0]?.name??null,JSON.stringify(top),duration,observedAt??Date.now(),cached?'CACHED':'SUCCESS',p.image_url||null,cached,scanToken]);
+  if(!cached){
   await tx.query('DELETE FROM alert_watch WHERE product_id=$1 AND scan_token IS DISTINCT FROM $2',[p.id,scanToken]);}
   // Compact current snapshots: top three only. All variations were evaluated above.
-  await tx.query('DELETE FROM variations WHERE product_id=$1',[p.id]);
-  for(const v of top)await tx.query('INSERT INTO variations(product_id,variation_key,name,price,url) VALUES($1,$2,$3,$4,$5)',[p.id,v.id,v.name,v.price,v.url]);
+  await tx.query('DELETE FROM variations WHERE product_id=$1 AND NOT (variation_key=ANY($2::text[]))',[p.id,top.map(v=>String(v.id))]);
+  if(top.length)await tx.query(`INSERT INTO variations(product_id,variation_key,name,price,url)
+   SELECT $1,v.id,v.name,v.price,v.url FROM jsonb_to_recordset($2::jsonb) AS v(id text,name text,price bigint,url text) WHERE true
+   ON CONFLICT(product_id,variation_key) DO UPDATE SET name=EXCLUDED.name,price=EXCLUDED.price,url=EXCLUDED.url,updated_at=now()
+   WHERE (variations.name,variations.price,variations.url) IS DISTINCT FROM (EXCLUDED.name,EXCLUDED.price,EXCLUDED.url)`,[p.id,JSON.stringify(top.map(v=>({id:String(v.id),name:v.name,price:v.price,url:v.url})))]);
   if(!cached&&this.cfg.history&&available)await tx.query('INSERT INTO price_history(product_id,price) VALUES($1,$2)',[p.id,top[0].price]);
   await tx.query('INSERT INTO scan_history(product_id,duration_ms,variation_count,status) VALUES($1,$2,$3,$4)',[p.id,duration,count,cached?'CACHED':'SUCCESS']);
   // The cycle includes scanning and persistence; skip missed slots rather than catch up.
