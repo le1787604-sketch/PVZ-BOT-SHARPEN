@@ -84,10 +84,10 @@ let savedRequests=[];
 function showTraffic(t){
  if(!t)return;const cooldown=t.cooldownUntil?Math.max(0,Math.ceil((t.cooldownUntil-Date.now()-serverOffset)/1000)):0;
  const probeSeconds=t.probeAt?Math.max(0,Math.ceil((t.probeAt-Date.now()-serverOffset)/1000)):0;
- $('#lazada-traffic').textContent=lastStatus?.scanWindow?.active?'?? d?ng y?u c?u Lazada ? ngh? ??n 06:30':t.blocked?(t.circuitState==='HALF_OPEN'?'Đang thử một yêu cầu để kiểm tra kết nối':t.verifyRequired?'Đã dừng · cần đăng nhập / xác minh lại':`Đã tạm dừng · kiểm tra kết nối lại sau ${probeSeconds}s`):cooldown?'Lazada đang giới hạn truy cập · chờ '+cooldown+'s':`${t.requestsLastMinute} yêu cầu trong 60 giây gần nhất · tối thiểu ${t.gapMs/1000}s giữa các yêu cầu · ${t.waiting} đang chờ · ${t.active} đang gửi`;
+ $('#lazada-traffic').textContent=lastStatus?.scanWindow?.active?'Đã dừng yêu cầu Lazada · nghỉ đến 06:30':t.blocked?(t.circuitState==='HALF_OPEN'?'Đang thử một yêu cầu để kiểm tra kết nối':t.verifyRequired?'Đã dừng · cần đăng nhập / xác minh lại':`Đã tạm dừng · kiểm tra kết nối lại sau ${probeSeconds}s`):cooldown?'Lazada đang giới hạn truy cập · chờ '+cooldown+'s':`${t.requestsLastMinute}/${t.maxRequestsPerMinute??"—"} yêu cầu trong 60 giây gần nhất · tối thiểu ${t.gapMs/1000}s giữa các yêu cầu · ${t.waiting} đang chờ · ${t.active} đang gửi`;
  if(t.loggingError)$('#lazada-traffic').textContent+=' · chưa lưu được lịch sử';
  const m=t.metrics||{},c=lastStatus?.productCache||{},q=lastStatus?.queueMetrics||{};
- $('#night-mode').textContent=lastStatus?.scanWindow?.active?'🌙 Đang nghỉ săn giá từ 00:30–06:30. Không quét hoặc gửi tin nhắc giá. Sau 06:30 tự trở lại chu kỳ đã đặt.':'☀️ Đang dùng chu kỳ đã đặt. Từ 00:30–06:30 ngừng săn giá, tự tiếp tục sau 06:30 (giờ Việt Nam).';
+ $('#night-mode').textContent=lastStatus?.scanWindow?.active?'🌙 Đang nghỉ săn giá từ 00:30–06:30. Không quét hoặc gửi tin nhắc giá. Sau 06:30 tự trở lại chu kỳ đã đặt.':'☀️ Chu kỳ đã đặt là lịch mục tiêu; khi nhiều sản phẩm cùng đến lượt, giới hạn yêu cầu chung có thể làm quét muộn hơn. Từ 00:30–06:30 nghỉ săn giá (giờ Việt Nam).';
  $('#system-state').textContent=({HEALTHY:'Bình thường',DEGRADED:'Đang giảm tải',CHALLENGED:'Tạm dừng',VERIFY_REQUIRED:'Cần xác minh'})[lastStatus?.healthState]||'Đang kiểm tra';
  $('#circuit-state').textContent=({CLOSED:'Được phép lấy giá',OPEN:'Tạm ngắt yêu cầu',HALF_OPEN:'Thử lại một yêu cầu'})[t.circuitState]||'—';
  $('#request-totals').textContent=(m.total??0)+' / '+(m.success??0);

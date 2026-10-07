@@ -37,3 +37,19 @@ Lượt đo trước thay đổi: 6 sản phẩm, gặp xác minh sau 7 phút 26
 ## Giới hạn
 
 Có thể giảm từ hai request xuống một request cho các lượt vốn phải lấy cả HTML và API giá. Những lượt làm mới hoặc thay đổi SKU vẫn cần thêm request. Chưa có phép đo sau thay đổi để xác nhận mức giảm tổng thực tế, độ trễ hoặc CAPTCHA. Build chỉ kiểm tra cú pháp và cấu trúc; không chứng minh lấy giá trực tiếp thành công.
+
+## Đối chiếu sau đo và giảm tổng tải
+
+Phép đo sau hai đợt đầu gặp BLOCKED sau 2 phút 22 giây, 70 request (69 PRICE SUCCESS). Quét nhanh hơn nhưng tổng mật độ request vẫn gần 30/phút vì cả hai bản dùng khoảng cách 2 giây. Phiên mới đã gửi yêu cầu trước mốc đo nên không thể so trực tiếp thời gian sống của hai phiên, hoặc khẳng định nguyên nhân bị chặn.
+
+Đợt giảm tải bổ sung:
+
+- `LAZADA_MAX_REQUESTS_PER_MINUTE=12`: tối đa 12 lần bắt đầu request trong cửa sổ trượt 60 giây của một tiến trình. Tính mọi sản phẩm, cookie, HTML, giá, chuyển hướng và retry dùng chung cổng gửi.
+- Khoảng cách thực tế là lớn hơn giữa `LAZADA_REQUEST_GAP_MS` và `ceil(60000 / giới hạn mỗi phút)`. Mặc định tối thiểu 5 giây; cấu hình cũ 2 giây cũng bị ràng buộc bởi ngân sách 12/phút.
+- Khôi phục các mốc request gần nhất từ log khi khởi động; thay cookie hoặc bấm tiếp tục không xóa ngân sách đang dùng. Không mở đợt gửi dồn khi khởi động lại.
+- BLOCKED/AUTH_ERROR luôn yêu cầu người dùng xử lý, không tự probe sau 15 phút. Khởi động lại giữ trạng thái chặn này.
+- Giữ gọi giá mới từng SKU, cache metadata và lưu kết quả nguyên tử. Không dùng giá lưu trước làm xác nhận mới, không chuyển cookie để tiếp tục khi bị chặn.
+- Web hiển thị giới hạn/phút và giải thích chu kỳ là lịch mục tiêu. Với 6 sản phẩm, mỗi sản phẩm cần 1 request mới, một vòng tối thiểu khoảng 30 giây; HTML làm mới và retry có thể kéo dài hơn. Không thể vừa bảo đảm 6 sản phẩm mỗi 10–20 giây vừa giữ ngân sách này.
+- Ngân sách chỉ dùng chung trong một tiến trình. Hai bản trên máy và Render không tự chia sẻ ngân sách nếu chạy độc lập; chỉ dùng một bản khi đo.
+
+12/phút là lựa chọn giảm tải để đo, không phải giới hạn được Lazada công bố hay bảo đảm chống xác minh. Chưa có phép đo cho đợt này. Lượt đo tiếp theo phải ghi mốc trước request đầu tiên, tổng hợp mọi request kể từ đó và tách riêng thời gian người dùng chờ thao tác. Nếu có traffic trước mốc, ghi rõ để không so sánh sai.

@@ -27,6 +27,10 @@ services:
         sync: false
       - key: MAX_CONCURRENT_SCANS
         value: "2"
+      - key: LAZADA_REQUEST_GAP_MS
+        value: "5000"
+      - key: LAZADA_MAX_REQUESTS_PER_MINUTE
+        value: "12"
       - key: ENABLE_ADAPTIVE_CONCURRENCY
         value: "true"
       - key: MEMORY_LIMIT_MB

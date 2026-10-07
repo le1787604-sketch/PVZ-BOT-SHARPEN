@@ -181,11 +181,12 @@ export async function main(){
    const circuit=savedCircuit?JSON.parse(savedCircuit.value):{};
    session.traffic.circuit=session.traffic.blocked?'OPEN':'CLOSED';
    session.traffic.probeAttempts=Number(circuit.probeAttempts)||0;
-   session.traffic.verifyRequired=Boolean(circuit.verifyRequired)||session.traffic.blocked==='AUTH_ERROR'||session.traffic.probeAttempts>=3;
+   session.traffic.verifyRequired=Boolean(session.traffic.blocked)||Boolean(circuit.verifyRequired);
    session.traffic.probeAt=circuit.circuit==='HALF_OPEN'?Date.now()+cfg.lazadaCircuitCooldown:Number(circuit.probeAt)||Date.now()+cfg.lazadaCircuitCooldown;
    const totals=await db.one('SELECT * FROM lazada_metrics WHERE id=1');
    session.traffic.metrics={total:Number(totals.total),success:Number(totals.success),challenges:Number(totals.challenges),http429:Number(totals.http429),http5xx:Number(totals.http5xx),networkErrors:Number(totals.network_errors),authErrors:Number(totals.auth_errors)};
    session.traffic.window=(await db.query("SELECT created_at AS at,http_status AS status,latency_ms AS \"latencyMs\",outcome FROM lazada_requests WHERE created_at>now()-interval '5 minutes' ORDER BY id DESC LIMIT 1000")).rows;
+   session.traffic.restoreStarts(session.traffic.window);
    session.traffic.onPolicy=async state=>db.transaction(async tx=>{
     if(state.blocked)await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[state.blocked]);
     else await tx.query("DELETE FROM settings WHERE key='lazada_blocked'");
