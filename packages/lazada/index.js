@@ -158,7 +158,7 @@ export class HttpSession {
  }
 }
 export class LazadaAdapter {
- constructor(session){this.session=session;this.stores=new Map();this.links=new Map();this.cache=new ProductCache({ttl:session.cfg.productCacheTtl??5000});this.snapshots=new Map();this.cacheRevision=session.cookieRevision;}
+ constructor(session){this.session=session;this.stores=new Map();this.links=new Map();this.cache=new ProductCache({ttl:session.cfg.productCacheTtl??5000});this.snapshots=new Map();this.cacheRevision=session.cookieRevision;this.metadata=new WeakMap();this.optimization={enabled:session.cfg.metadataCache!==false,metadataTtlMs:session.cfg.metadataTtl??900000,detailOnlyScans:0,metadataRefreshes:0,skuRechecks:0};}
  async resolveProduct(value){
   const target=productLink(value);
   try{return lazadaUrl(target.href);}catch(error){if(error.code!=='INVALID_URL')throw error;}
@@ -186,13 +186,32 @@ export class LazadaAdapter {
  }
  async loadSessionSnapshot(product,session) {
   const productUrl=product.fetch_url??product.normalized_url;
-  const text=await session.get(productUrl);
-  let fields=productFields(text);
-  const missingPrice=fields.skuBase.skus.some(sku=>{const p=fields.skuInfos[String(sku.skuId)]?.price;return priceNumber(p?.salePrice?.value??p?.salePrice??p?.price?.value??p?.price)===null;});
-  if(missingPrice){const detailed=await session.detail(productUrl),expected=new Set(fields.skuBase.skus.map(s=>String(s.skuId))),actual=new Set(detailed.skuBase.skus.map(s=>String(s.skuId)));if(expected.size!==actual.size||[...expected].some(id=>!actual.has(id)))throw new AppError('INCOMPLETE_VARIATIONS','Danh sách phân loại và dữ liệu giá không khớp. Không ghi nhận kết quả quét một phần.');fields=detailed;}
-  const name=fields.product?.title ?? fields.product?.name ?? product.name;
-  const imageUrl=productImage(fields,text);
+  const enabled=session.cfg.metadataCache!==false;
+  let metadata=this.metadata.get(session);
+  if(!metadata){metadata=new ProductCache({ttl:session.cfg.metadataTtl??900000,maxEntries:100,maxBytes:1048576});this.metadata.set(session,metadata);}
+  const previous=enabled?metadata.get(productUrl):null;
+  const saved=previous?.revision===session.cookieRevision?previous:null;
+  const ids=f=>new Set(f.skuBase.skus.map(s=>String(s.skuId)));
+  const sameIds=(a,b)=>a.size===b.size&&[...a].every(id=>b.has(id));
+  let text='',fields,detailed=null,refresh=!saved;
+  if(saved){
+   // Cache only identity/name/image. Price and stock always come from this new API response.
+   detailed=await session.detail(productUrl);
+   refresh=!sameIds(new Set(saved.skuIds),ids(detailed));
+   if(refresh)this.optimization.skuRechecks++;
+   else{fields=detailed;this.optimization.detailOnlyScans++;}
+  }
+  if(refresh){
+   text=await session.get(productUrl);fields=productFields(text);
+   const missingPrice=fields.skuBase.skus.some(sku=>{const p=fields.skuInfos[String(sku.skuId)]?.price;return priceNumber(p?.salePrice?.value??p?.salePrice??p?.price?.value??p?.price)===null;});
+   if(detailed||missingPrice){detailed??=await session.detail(productUrl);if(!sameIds(ids(fields),ids(detailed)))throw new AppError('INCOMPLETE_VARIATIONS','Danh sách phân loại và dữ liệu giá không khớp. Không ghi nhận kết quả quét một phần.');fields=detailed;}
+   this.optimization.metadataRefreshes++;
+  }
+  const name=fields.product?.title ?? fields.product?.name ?? saved?.name ?? product.name;
+  const imageUrl=productImage(fields,text)??saved?.imageUrl??null;
   const variations=[...variationsFrom(fields,productUrl)].map(v=>({...v,productName:String(name).slice(0,250),imageUrl}));
+  // Do not retain price fields, and do not extend metadata TTL on detail-only scans.
+  if(enabled&&refresh)metadata.set(productUrl,{revision:session.cookieRevision,skuIds:[...ids(fields)],name:String(name).slice(0,250),imageUrl});
   return {variations,observedAt:Date.now()};
  }
  async resolveStore(value) {

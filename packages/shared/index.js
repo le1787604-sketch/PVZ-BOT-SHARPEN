@@ -45,6 +45,7 @@ export function config(env = process.env) {
     maxBytes: number('MAX_RESPONSE_BYTES',2097152,1024,4194304), interval: number('DEFAULT_SCAN_INTERVAL_SECONDS',30,10,86400),
     lazadaGap: number('LAZADA_REQUEST_GAP_MS',2000,1000,60000), lazadaBackoffBase: number('LAZADA_BACKOFF_BASE_MS',5000,1000,60000), lazadaBackoffMax: number('LAZADA_BACKOFF_MAX_MS',300000,60000,3600000),
     lazadaCircuitCooldown: number('LAZADA_CIRCUIT_COOLDOWN_MS',900000,900000,3600000), productCacheTtl: number('PRODUCT_CACHE_TTL_MS',5000,1000,10000),
+    metadataCache: env.ENABLE_METADATA_CACHE !== 'false', metadataTtl: number('PRODUCT_METADATA_TTL_MS',900000,60000,3600000),
     memoryMb: number('MEMORY_LIMIT_MB',512,64,4096), lagMs: number('EVENT_LOOP_LAG_MS',150,10,5000), adaptive: env.ENABLE_ADAPTIVE_CONCURRENCY !== 'false',
     history: env.ENABLE_PRICE_HISTORY !== 'false', priceRetention: number('PRICE_HISTORY_RETENTION_DAYS',7,1,90), scanRetention: number('SCAN_HISTORY_RETENTION_DAYS',7,1,90),
     telegramToken: env.TELEGRAM_BOT_TOKEN, chatId: env.TELEGRAM_CHAT_ID, telegramInterval: number('TELEGRAM_MIN_INTERVAL_MS',1000,50,60000) };
