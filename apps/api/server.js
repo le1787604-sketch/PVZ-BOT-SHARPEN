@@ -137,7 +137,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
  });
  app.patch('/api/cookies/:id',async(req,res)=>{
   if(req.body.cookie!==undefined){
-   validateCookie(req.body.cookie);await scheduler.withPolicy(async()=>{await Promise.allSettled([...scheduler.tasks]);await adapter.cookiePool.replace(validId(req.params.id),req.body.cookie.trim());adapter.cache.clear();await scheduler.resumeState();});return res.json({ok:true});
+   validateCookie(req.body.cookie);await scheduler.withPolicy(async()=>{await Promise.allSettled([...scheduler.tasks]);await adapter.cookiePool.replace(validId(req.params.id),req.body.cookie.trim());if(String(adapter.cookiePool.entries[0]?.id)===req.params.id){adapter.session.cookie=req.body.cookie.trim();await db.query("INSERT INTO settings(key,value) VALUES('lazada_cookie',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[encryptCookie(req.body.cookie.trim(),process.env.ENCRYPTION_KEY)]);}adapter.stores.clear();adapter.cache.clear();await scheduler.resumeState();});return res.json({ok:true});
   }
   if(typeof req.body.enabled!=='boolean')throw new AppError('INVALID_COOKIE','Trạng thái cookie không hợp lệ.');
   await adapter.cookiePool.setEnabled(validId(req.params.id),req.body.enabled);adapter.cache.clear();res.json({ok:true});

@@ -44,7 +44,7 @@ export class CookiePool {
  choose(){
   if(!this.entries.length)return {session:this.parent};
   const ready=this.entries.filter(e=>e.enabled&&['READY','OK'].includes(e.state));
-  if(!ready.length)throw new AppError('AUTH_ERROR','Không có cookie sẵn sàng. Cập nhật phiên đã xác minh hoặc bật một phiên hợp lệ.');
+  if(!ready.length){const verifying=this.entries.some(e=>e.enabled&&e.state==='VERIFY_REQUIRED');throw new AppError(verifying?'BLOCKED':'AUTH_ERROR',verifying?'Phiên đang tạm dừng vì Lazada yêu cầu xác minh. Cập nhật cookie sau xác minh.':'Không có cookie sẵn sàng. Cập nhật phiên đã xác minh hoặc bật một phiên hợp lệ.');}
   return ready[this.cursor++%ready.length];
  }
  async record(entry,error){
