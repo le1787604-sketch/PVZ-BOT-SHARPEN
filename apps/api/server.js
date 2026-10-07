@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Database } from '../../packages/database/index.js';
 import { DurableQueue } from '../../packages/queue/index.js';
 import { HttpSession,LazadaAdapter,decryptCookie,encryptCookie } from '../../packages/lazada/index.js';
+import { CookiePool } from '../../packages/lazada/cookie-pool.js';
 import { TelegramService,AlertService } from '../../packages/telegram/index.js';
 import { TelegramMenu } from '../../packages/telegram/menu.js';
 import { ResourceGuard,ScanWorker,ScanScheduler,StoreDiscoveryService } from '../../packages/scanner/index.js';
@@ -124,11 +125,31 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
   res.json(telegramView({...d,chatId,chats:[{id:chatId,label:chatLabel}],saved:true,revision:undefined}));
  });
  app.post('/api/telegram/test',async(req,res)=>{try{await alerts.telegram.test();await db.query("INSERT INTO settings(key,value) VALUES('telegram_last_test',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[new Date().toISOString()]);alerts.error=null;res.json({ok:true});}catch(e){alerts.error=e.message;throw e;}});
- app.post('/api/cookie',async(req,res)=>{
-  if(typeof req.body.cookie!=='string'||req.body.cookie.length>12000||/[\r\n]/.test(req.body.cookie))throw new AppError('INVALID_COOKIE','Cookie không hợp lệ.');
+ function validateCookie(value){
+  if(typeof value!=='string'||!value.trim()||value.length>12000||/[\r\n]/.test(value)||!value.includes('='))throw new AppError('INVALID_COOKIE','Cookie không hợp lệ.');
   if(!/^[a-f0-9]{64}$/i.test(process.env.ENCRYPTION_KEY||''))throw new AppError('ENCRYPTION_REQUIRED','Thiết lập ENCRYPTION_KEY trước khi lưu cookie.');
+ }
+ app.get('/api/cookies',async(req,res)=>res.json({cookies:adapter.cookiePool?.publicList()||[],blocked:Boolean(scheduler.blocked||adapter.session.traffic?.blocked)}));
+ app.post('/api/cookies',async(req,res)=>{
+  validateCookie(req.body.cookie);const label=String(req.body.label||'Phiên Lazada').trim();
+  if(!label||label.length>60)throw new AppError('INVALID_LABEL','Tên cookie cần từ 1 đến 60 ký tự.');
+  res.json({cookies:await adapter.cookiePool.add(label,req.body.cookie.trim())});
+ });
+ app.patch('/api/cookies/:id',async(req,res)=>{
+  if(req.body.cookie!==undefined){
+   validateCookie(req.body.cookie);await scheduler.withPolicy(async()=>{await Promise.allSettled([...scheduler.tasks]);await adapter.cookiePool.replace(validId(req.params.id),req.body.cookie.trim());adapter.cache.clear();await scheduler.resumeState();});return res.json({ok:true});
+  }
+  if(typeof req.body.enabled!=='boolean')throw new AppError('INVALID_COOKIE','Trạng thái cookie không hợp lệ.');
+  await adapter.cookiePool.setEnabled(validId(req.params.id),req.body.enabled);adapter.cache.clear();res.json({ok:true});
+ });
+ app.post('/api/cookie',async(req,res)=>{
+  validateCookie(req.body.cookie);
   const encrypted=encryptCookie(req.body.cookie,process.env.ENCRYPTION_KEY);
-  await db.query("INSERT INTO settings(key,value) VALUES('lazada_cookie',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[encrypted]);adapter.session.cookie=req.body.cookie;adapter.stores.clear();adapter.cache.clear();await scheduler.resume();res.json({ok:true});
+  await scheduler.withPolicy(async()=>{
+   await Promise.allSettled([...scheduler.tasks]);
+   await adapter.cookiePool?.replacePrimary(req.body.cookie);
+   await db.query("INSERT INTO settings(key,value) VALUES('lazada_cookie',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[encrypted]);adapter.session.cookie=req.body.cookie;adapter.stores.clear();adapter.cache.clear();await scheduler.resumeState();
+  });res.json({ok:true});
  });
  app.post('/api/resume',async(req,res)=>{await scheduler.resume();res.json({ok:true});});
  app.use(express.static(webRoot,{index:'index.html'}));
@@ -144,6 +165,7 @@ export async function main(){
  const cfg=config();let initialized=false,closing=false,menuTask=null;
  const db=Database.open(cfg),queue=new DurableQueue(db),session=new HttpSession(cfg,decryptCookie(process.env.LAZADA_COOKIE_ENCRYPTED,process.env.ENCRYPTION_KEY));
  const adapter=new LazadaAdapter(session),alerts=new AlertService(db,new TelegramService(cfg));
+ const cookiePool=new CookiePool(db,session,process.env.ENCRYPTION_KEY);adapter.cookiePool=cookiePool;
  const menu=new TelegramMenu(db,alerts.telegram,adapter);
  const worker=new ScanWorker(db,adapter,alerts,cfg),discovery=new StoreDiscoveryService(db,queue,adapter),scheduler=new ScanScheduler(db,queue,worker,discovery,cfg);
  const app=createApp({db,cfg,scheduler,adapter,alerts,menu,ready:()=>initialized});
@@ -179,7 +201,7 @@ export async function main(){
     if(e.sequence%100===0)await db.query('DELETE FROM lazada_requests WHERE id < (SELECT id FROM lazada_requests ORDER BY id DESC OFFSET 4999 LIMIT 1)');
    };
    await session.traffic.persist();
-   const stored=await db.one("SELECT value FROM settings WHERE key='lazada_cookie'");if(stored)session.cookie=decryptCookie(stored.value,process.env.ENCRYPTION_KEY);const telegram=await db.one("SELECT value FROM settings WHERE key='telegram_config'");if(telegram){const saved=JSON.parse(decryptCookie(telegram.value,process.env.ENCRYPTION_KEY));cfg.telegramToken=saved.token;cfg.chatId=saved.chatId;}await queue.recover();initialized=true;scheduler.run();alerts.run();menuTask=menu.run().catch(()=>console.error('Telegram menu stopped.'));}catch(e){console.error('Initialization failed:',e.code||e.name);await new Promise(r=>setTimeout(r,5000));}}};initialize();
+   const stored=await db.one("SELECT value FROM settings WHERE key='lazada_cookie'");if(stored)session.cookie=decryptCookie(stored.value,process.env.ENCRYPTION_KEY);await cookiePool.load();const telegram=await db.one("SELECT value FROM settings WHERE key='telegram_config'");if(telegram){const saved=JSON.parse(decryptCookie(telegram.value,process.env.ENCRYPTION_KEY));cfg.telegramToken=saved.token;cfg.chatId=saved.chatId;}await queue.recover();initialized=true;scheduler.run();alerts.run();menuTask=menu.run().catch(()=>console.error('Telegram menu stopped.'));}catch(e){console.error('Initialization failed:',e.code||e.name);await new Promise(r=>setTimeout(r,5000));}}};initialize();
  }
  const stop=async()=>{if(closing)return;closing=true;initialized=false;session.traffic.close();alerts.stop();await menu.stop();await menuTask;await scheduler.stop();while(alerts.active)await new Promise(r=>setTimeout(r,100));await session.close();await db.close();server.close();};
  process.once('SIGTERM',stop);process.once('SIGINT',stop);

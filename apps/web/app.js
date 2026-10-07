@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s), money=n=>n==null?'—':new Intl.NumberFormat('vi-VN').format(Number(n))+'đ';
-let page=1,products=[],polling=false,pollTimer,lookupTimer,lookupVersion=0,lastStatus=null,serverOffset=0;
+let page=1,products=[],polling=false,pollTimer,lookupTimer,lookupVersion=0,lastStatus=null,serverOffset=0,cookiesLoaded=false,cookieEditId=null;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path,method='GET',body){const res=await fetch('/api'+path,{method,headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=await res.json();if(res.status===401){if(!$('#login').open)$('#login').showModal();throw new Error(data.error);}if(!res.ok)throw new Error(data.error||'Không thể kết nối.');return data;}
 function notice(text){$('#notice').textContent=text;$('#notice').classList.toggle('hidden',!text);}
@@ -10,6 +10,14 @@ bindForm('#product-form',async f=>{await api('/products','POST',bounds(f));$('#p
 bindForm('#edit-form',async f=>{const p=bounds(f);await api('/products/'+p.id,'PATCH',p);$('#edit-modal').close();await refresh();});
 bindForm('#store-form',async f=>{await api('/stores/resolve','POST',{url:f.url.value});await api('/stores','POST',bounds(f));$('#store-modal').close();f.reset();$('#save-store').disabled=true;notice('Đã lưu cửa hàng. Sản phẩm sẽ xuất hiện ngay khi được tìm thấy.');await refresh();});
 bindForm('#cookie-form',async f=>{await api('/cookie','POST',{cookie:f.cookie.value});f.reset();$('#cookie-modal').close();notice('Đã lưu phiên Lazada và tiếp tục quét.');await refresh();});
+async function refreshCookies(){
+ const data=await api('/cookies');const names={READY:'Đã lưu · chưa kiểm tra',OK:'Đã lấy giá thành công',VERIFY_REQUIRED:'Cần xác minh',EXPIRED:'Cần cập nhật phiên'};
+ $('#cookie-list').innerHTML=data.cookies.length?data.cookies.map(c=>'<article class="cookie-row"><div><strong>'+esc(c.label)+'</strong><p class="hint">'+(c.enabled?esc(names[c.state]||c.state):'Đã tắt')+(c.last_success_at?' · '+esc(localTime(c.last_success_at)):'')+'</p></div><div class="actions"><button class="outline" data-cookie-edit="'+esc(c.id)+'" data-cookie-label="'+esc(c.label)+'">Cập nhật</button><button class="outline" data-cookie-id="'+esc(c.id)+'" data-enabled="'+(!c.enabled)+'">'+(c.enabled?'Tắt':'Bật')+'</button></div></article>').join(''):'Chưa có cookie.';
+}
+bindForm('#cookie-add-form',async f=>{await api(cookieEditId?'/cookies/'+cookieEditId:'/cookies',cookieEditId?'PATCH':'POST',{label:f.label.value,cookie:f.cookie.value});f.reset();$('#cookie-add-modal').close();notice(cookieEditId?'Đã cập nhật phiên và tiếp tục quét.':'Đã thêm cookie. Chỉ luân phiên các phiên hợp lệ; không thay đổi thời gian quét.');await refreshCookies();});
+$('#cookie-add').onclick=()=>{cookieEditId=null;$('#cookie-add-form').reset();$('#cookie-add-form h2').textContent='Thêm cookie Lazada';$('#cookie-add-form button[type=submit]').textContent='Thêm cookie';$('#cookie-add-modal').showModal();};
+$('#cookie-list').onclick=async e=>{const edit=e.target.closest('button[data-cookie-edit]');if(edit){cookieEditId=edit.dataset.cookieEdit;$('#cookie-add-form').reset();$('#cookie-add-form').label.value=edit.dataset.cookieLabel;$('#cookie-add-form h2').textContent='Cập nhật cookie';$('#cookie-add-form button[type=submit]').textContent='Lưu cookie mới';$('#cookie-add-modal').showModal();return;}const b=e.target.closest('button[data-cookie-id]');if(!b)return;b.disabled=true;try{await api('/cookies/'+b.dataset.cookieId,'PATCH',{enabled:b.dataset.enabled==='true'});await refreshCookies();}catch(error){notice(error.message);b.disabled=false;}};
+setInterval(()=>{if(!document.hidden&&lastStatus)refreshCookies().catch(()=>{});},15000);
 let telegramSettings=null;
 let telegramDiscovering=false;
 function showTelegramSettings(result){
@@ -102,7 +110,7 @@ function showConnections(s){
  $('#telebot-health').className='connection-state '+(s.telegramConfigured&&!s.telegramError&&t.state==='ok'?'good':'warning');
 }
 async function refresh(){if(polling||document.hidden)return;polling=true;try{
- const [s,list,stores]=await Promise.all([api('/status'),api('/products?page='+page),api('/stores')]);products=list.products;lastStatus=s;serverOffset=s.serverTime-Date.now();showConnections(s);
+ const [s,list,stores]=await Promise.all([api('/status'),api('/products?page='+page),api('/stores')]);products=list.products;lastStatus=s;serverOffset=s.serverTime-Date.now();showConnections(s);if(!cookiesLoaded){await refreshCookies();cookiesLoaded=true;}
  $('#product-count').textContent=s.products;$('#worker-count').textContent=s.workers.filter(w=>w.state==='SCANNING').length+' / '+s.concurrency;$('#queue-count').textContent=s.queue;$('#alert-count').textContent=s.alerts;
  $('#resource').textContent=`${s.memoryMb} MB RAM · ${s.pressure?'Đang bảo vệ tài nguyên':'Hoạt động nhẹ'}`;
  $('#telegram-status').textContent=s.telegramError||(!s.telegramConfigured?'Chưa cấu hình Telegram':`${s.pending_alerts} cảnh báo chờ gửi`);

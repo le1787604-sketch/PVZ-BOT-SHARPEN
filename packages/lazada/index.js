@@ -173,11 +173,16 @@ export class LazadaAdapter {
   try{const result=await task;if(revision!==this.session.cookieRevision)throw new AppError('TRANSIENT','Phiên Lazada đã thay đổi. Lượt sau sẽ dùng phiên mới.',503);this.cache.set(key,result);return {...result,cached:false};}finally{this.snapshots.delete(key);}
  }
  async loadSnapshot(product) {
+  const entry=this.cookiePool?.choose()??{session:this.session};
+  try{const result=await this.loadSessionSnapshot(product,entry.session);await this.cookiePool?.record(entry);return result;}
+  catch(error){await this.cookiePool?.record(entry,error);throw error;}
+ }
+ async loadSessionSnapshot(product,session) {
   const productUrl=product.fetch_url??product.normalized_url;
-  const text=await this.session.get(productUrl);
+  const text=await session.get(productUrl);
   let fields=productFields(text);
   const missingPrice=fields.skuBase.skus.some(sku=>{const p=fields.skuInfos[String(sku.skuId)]?.price;return priceNumber(p?.salePrice?.value??p?.salePrice??p?.price?.value??p?.price)===null;});
-  if(missingPrice){const detailed=await this.session.detail(productUrl),expected=new Set(fields.skuBase.skus.map(s=>String(s.skuId))),actual=new Set(detailed.skuBase.skus.map(s=>String(s.skuId)));if(expected.size!==actual.size||[...expected].some(id=>!actual.has(id)))throw new AppError('INCOMPLETE_VARIATIONS','Danh sách phân loại và dữ liệu giá không khớp. Không ghi nhận kết quả quét một phần.');fields=detailed;}
+  if(missingPrice){const detailed=await session.detail(productUrl),expected=new Set(fields.skuBase.skus.map(s=>String(s.skuId))),actual=new Set(detailed.skuBase.skus.map(s=>String(s.skuId)));if(expected.size!==actual.size||[...expected].some(id=>!actual.has(id)))throw new AppError('INCOMPLETE_VARIATIONS','Danh sách phân loại và dữ liệu giá không khớp. Không ghi nhận kết quả quét một phần.');fields=detailed;}
   const name=fields.product?.title ?? fields.product?.name ?? product.name;
   const variations=[...variationsFrom(fields,productUrl)].map(v=>({...v,productName:String(name).slice(0,250)}));
   return {variations,observedAt:Date.now()};

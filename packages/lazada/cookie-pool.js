@@ -1,0 +1,60 @@
+import { createHash } from 'node:crypto';
+import { HttpSession, encryptCookie, decryptCookie } from './index.js';
+import { AppError } from '../shared/index.js';
+
+// Each session keeps its own cookies. All sessions share the same request gate,
+// including its cooldown and verification stop; adding accounts cannot reset it.
+export class CookiePool {
+ constructor(db,parent,key){this.db=db;this.parent=parent;this.key=key;this.entries=[];this.cursor=0;}
+ async load(){
+  this.entries=[];this.cursor=0;
+  const rows=(await this.db.query('SELECT * FROM lazada_cookies ORDER BY id')).rows;
+  for(const row of rows)this.attach(row);
+  if(!rows.length&&this.parent.cookie&&this.key){await this.add('Phiên chính',this.parent.cookie);if(this.parent.traffic.blocked)await this.record(this.entries[0],new AppError(this.parent.traffic.blocked,'Phiên đang cần xác minh.'));}
+ }
+ attach(row){
+  const session=new HttpSession(this.parent.cfg,decryptCookie(row.encrypted_cookie,this.key),this.parent.fetcher);
+  session.agent.close().catch(()=>{});session.agent=this.parent.agent;session.traffic=this.parent.traffic;
+  this.entries.push({...row,session,scans:0,lastWrite:0});
+ }
+ publicList(){return this.entries.map(e=>({id:e.id,label:e.label,enabled:e.enabled,state:e.state,last_success_at:e.last_success_at,scans:e.scans}));}
+ async add(label,cookie){
+  if(this.entries.length>=5)throw new AppError('COOKIE_LIMIT','Tối đa 5 cookie.');
+  const fingerprint=createHash('sha256').update(cookie).digest('hex');
+  if(this.entries.some(e=>e.fingerprint===fingerprint))throw new AppError('DUPLICATE_COOKIE','Cookie này đã có trong danh sách.');
+  const row=await this.db.one('INSERT INTO lazada_cookies(label,encrypted_cookie,fingerprint) VALUES($1,$2,$3) RETURNING *',[label,encryptCookie(cookie,this.key),fingerprint]);
+  this.attach(row);return this.publicList();
+ }
+ async replacePrimary(cookie){
+  if(!this.entries.length)return this.add('Phiên chính',cookie);
+  return this.replace(this.entries[0].id,cookie);
+ }
+ async replace(id,cookie){
+  const e=this.entries.find(x=>String(x.id)===String(id));if(!e)throw new AppError('NOT_FOUND','Không tìm thấy cookie.',404);
+  const fingerprint=createHash('sha256').update(cookie).digest('hex');
+  if(this.entries.some(x=>x!==e&&x.fingerprint===fingerprint))throw new AppError('DUPLICATE_COOKIE','Cookie này đã có ở một phiên khác.');
+  await this.db.query("UPDATE lazada_cookies SET encrypted_cookie=$1,fingerprint=$2,state='READY',enabled=true,last_success_at=NULL WHERE id=$3",[encryptCookie(cookie,this.key),fingerprint,e.id]);
+  Object.assign(e,{fingerprint,state:'READY',enabled:true,last_success_at:null});e.session.cookie=cookie;
+ }
+ async setEnabled(id,enabled){
+  const e=this.entries.find(x=>String(x.id)===String(id));if(!e)throw new AppError('NOT_FOUND','Không tìm thấy cookie.',404);
+  await this.db.query('UPDATE lazada_cookies SET enabled=$1 WHERE id=$2',[enabled,e.id]);e.enabled=enabled;
+ }
+ choose(){
+  if(!this.entries.length)return {session:this.parent};
+  const ready=this.entries.filter(e=>e.enabled&&['READY','OK'].includes(e.state));
+  if(!ready.length)throw new AppError('AUTH_ERROR','Không có cookie sẵn sàng. Cập nhật phiên đã xác minh hoặc bật một phiên hợp lệ.');
+  return ready[this.cursor++%ready.length];
+ }
+ async record(entry,error){
+  if(!entry.id)return;
+  if(error){
+   if(!['BLOCKED','AUTH_ERROR'].includes(error.code))return;
+   entry.state=error.code==='BLOCKED'?'VERIFY_REQUIRED':'EXPIRED';
+   await this.db.query('UPDATE lazada_cookies SET state=$1 WHERE id=$2',[entry.state,entry.id]);return;
+  }
+  entry.scans++;entry.last_success_at=new Date().toISOString();
+  const changed=entry.state!=='OK';entry.state='OK';
+  if(changed||Date.now()-entry.lastWrite>60000){entry.lastWrite=Date.now();await this.db.query("UPDATE lazada_cookies SET state='OK',last_success_at=$1 WHERE id=$2",[entry.last_success_at,entry.id]);}
+ }
+}

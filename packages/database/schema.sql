@@ -79,3 +79,8 @@ CREATE TABLE IF NOT EXISTS lazada_metrics (
  network_errors bigint NOT NULL DEFAULT 0,auth_errors bigint NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO lazada_metrics(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS lazada_cookies (
+ id bigserial PRIMARY KEY,label text NOT NULL,encrypted_cookie text NOT NULL,
+ fingerprint text UNIQUE NOT NULL,enabled boolean NOT NULL DEFAULT true,
+ state text NOT NULL DEFAULT 'READY',last_success_at timestamptz,created_at timestamptz NOT NULL DEFAULT now()
+);

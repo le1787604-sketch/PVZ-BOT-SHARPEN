@@ -121,7 +121,7 @@ export class ScanScheduler {
   if(traffic?.blocked&&!this.blocked){await traffic.persist();this.blocked=traffic.blocked;}
   if(this.blocked&&traffic&&!traffic.blocked)await traffic.block(this.blocked);
   if(this.blocked){
-   if(!this.tasks.size&&traffic?.canProbe()){
+   if(!this.tasks.size&&traffic?.canProbe()&&!this.worker.adapter.cookiePool?.entries.some(e=>['VERIFY_REQUIRED','EXPIRED'].includes(e.state))){
     const product=await this.db.one("SELECT COALESCE(fetch_url,normalized_url) AS url FROM products WHERE status='BLOCKED' OR status='ACTIVE' ORDER BY next_scan_at LIMIT 1");
     if(product&&await traffic.beginProbe()){
      try{productFields(await this.worker.adapter.session.fetchPage(product.url,true));await traffic.finishProbe(true);await this.resumeState(false);}
