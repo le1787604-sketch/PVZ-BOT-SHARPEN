@@ -6,14 +6,15 @@ import { productFields } from '../lazada/index.js';
 import { scanWindow,nextScanAt } from '../shared/scan-window.js';
 export class ResourceGuard {
  constructor(cfg){this.cfg=cfg;this.limit=cfg.maxWorkers;this.healthy=0;this.pressure=false;this.lag=monitorEventLoopDelay({resolution:40});this.lag.enable();}
- sample(rss=process.memoryUsage().rss,lag=this.lag.mean/1e6,signals={}){
+ sample(rss=process.memoryUsage().rss,lag=this.lag.mean/1e6){
   this.rss=rss;this.lagMs=Number.isFinite(lag)?lag:0;this.lag.reset();
   if(!this.cfg.adaptive)return this.limit;
   const fraction=rss/(this.cfg.memoryMb*1024*1024);
-  const upstreamBusy=signals.windowRequests>=5&&(signals.errorRate>.2||signals.p95LatencyMs>this.cfg.timeout*.8),overdue=signals.oldestAgeSeconds>120;
-  this.load=fraction>.9||lag>this.cfg.lagMs*2?'CRITICAL':fraction>.8||lag>this.cfg.lagMs||upstreamBusy||overdue?'HIGH_LOAD':'NORMAL';
+  // Network timeouts and queued work are handled by the shared traffic governor.
+  // They do not indicate that the local process lacks RAM or CPU capacity.
+  this.load=fraction>.9||this.lagMs>this.cfg.lagMs*2?'CRITICAL':fraction>.8||this.lagMs>this.cfg.lagMs?'HIGH_LOAD':'NORMAL';
   if(this.load!=='NORMAL'){this.limit=1;this.pressure=true;this.healthy=0;}
-  else if(fraction<.7&&lag<this.cfg.lagMs*.5){if(++this.healthy>=5){this.limit=this.cfg.maxWorkers;this.pressure=false;}}
+  else if(fraction<.75&&this.lagMs<this.cfg.lagMs*.8){if(++this.healthy>=5){this.limit=this.cfg.maxWorkers;this.pressure=false;}}
   else this.healthy=0;
   return this.limit;
  }
@@ -126,7 +127,7 @@ export class ScanScheduler {
   if(window.active)return;
   await this.queue.recover();this.queueMetrics=await this.queue.metrics();
   const traffic=this.worker.adapter.session?.traffic;
-  this.guard.sample(undefined,undefined,{...traffic?.status().metrics,oldestAgeSeconds:Number(this.queueMetrics.oldest_scan_age_seconds)});
+  this.guard.sample();
   if(++this.tickCount%3600===0)await this.db.cleanup(this.cfg);
   this.blocked=(await this.db.one("SELECT value FROM settings WHERE key='lazada_blocked'"))?.value||null;
   if(traffic?.blocked&&!this.blocked){await traffic.persist();this.blocked=traffic.blocked;}
