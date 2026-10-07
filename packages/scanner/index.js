@@ -24,19 +24,21 @@ export class ScanWorker {
  async scan(id,lease){
   const write=fn=>lease?lease.run(fn):this.db.transaction?this.db.transaction(fn):fn(this.db);
   const p=await this.db.product(id);if(!p||p.status!=='ACTIVE')return;
-  const start=Date.now(),top=[],scanToken=randomUUID();let count=0,available=0,cached=false,observedAt=null;
+  const start=Date.now(),top=[],matches=[],scanToken=randomUUID();let count=0,available=0,cached=false,observedAt=null;
   for await(const v of this.adapter.scan(p)) {
-   count++;cached=v.cached===true;observedAt=v.observedAt??null; if(v.productName)p.name=v.productName;
+   count++;cached=v.cached===true;observedAt=v.observedAt??null; if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
    if(v.available===false)continue;available++;keepTop3(top,v);
-   if(!cached&&priceMatches(v.price,p.min_price,p.max_price))await write(tx=>this.alerts.reserve(p,v,top,Date.now()-start,tx,scanToken));
+   if(!cached&&priceMatches(v.price,p.min_price,p.max_price))matches.push(v);
    // Yield naturally through outbox DB IO, and periodically for large no-match products.
    if(count%25===0) await sleep(0);
   }
   if(count===0)throw new AppError('INCOMPLETE_VARIATIONS','Sản phẩm không có phân loại hợp lệ.');
+  for(const v of matches)await write(tx=>this.alerts.reserve(p,v,top,Date.now()-start,tx,scanToken));
   const duration=Date.now()-start;
   await write(async tx=>{
   const current=await tx.one?.("SELECT status,scan_interval FROM products WHERE id=$1 FOR UPDATE",[p.id]);
   if(tx.one&&current?.status!=='ACTIVE')return;
+  if(p.image_url)await tx.query('UPDATE products SET image_url=$2 WHERE id=$1',[p.id,p.image_url]);
   await tx.query(`UPDATE products SET name=$2,lowest_price=$3,lowest_variation=$4,top3=$5::jsonb,last_scan_at=to_timestamp($7::double precision/1000.0),last_scan_duration=$6,error_code=NULL,error_message=NULL,consecutive_errors=0,last_status=$8,priority=4,updated_at=now() WHERE id=$1`,[p.id,p.name,top[0]?.price??null,top[0]?.name??null,JSON.stringify(top),duration,observedAt??Date.now(),cached?'CACHED':'SUCCESS']);
   if(p.telegram_draft)await tx.query("UPDATE products SET status='PAUSED' WHERE id=$1 AND telegram_draft",[p.id]);
   if(!cached){await tx.query('UPDATE products SET last_scan_token=$2 WHERE id=$1',[p.id,scanToken]);

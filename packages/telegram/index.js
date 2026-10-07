@@ -8,13 +8,14 @@ const money=n=>new Intl.NumberFormat('vi-VN').format(Number(n))+'đ';
 export const telegramBotKey=cfg=>createHash('sha256').update(cfg.telegramToken||'').digest('hex').slice(0,20);
 export function alertText(p) {
  if(p.kind==='reminder')return `🔥 GIÁ NGON VẪN CÒN!\n\n💰 ${money(p.variation.price)}\n🎨 ${String(p.variation.name).slice(0,180)}\n\n📦 ${String(p.name).slice(0,120)}`;
- const target=p.min==null?`≤ ${money(p.max)}`:p.max==null?`≥ ${money(p.min)}`:`${money(p.min)} → ${money(p.max)}`;
- return `🔥 GIÁ NGON!\n\n💰 ${money(p.variation.price)}\n🎨 ${p.variation.name}\n\n📦 ${p.name}\n${p.store?'🏪 '+p.store+'\n':''}${p.variation.priceKind==='coupon'?'🏷 '+(p.variation.offer||'Giá có ưu đãi theo phiên hiện tại')+'\nGiá trước ưu đãi: '+money(p.variation.basePrice)+'\n':''}\n${p.top.map((v,i)=>['🥇','🥈','🥉'][i]+' '+v.name+' — '+money(v.price)).join('\n')}\n\n🎯 Giá mục tiêu: ${target}\n⏱ Phát hiện: ${new Date(p.detectedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}\n⚡ Đã quét: ${(p.elapsed/1000).toFixed(2)}s`;
+ const variants=[...new Map([p.variation,...(p.top||[])].filter(v=>priceMatches(v.price,p.min,p.max)).map(v=>[v.id??v.name,v])).values()].sort((a,b)=>a.price-b.price);
+ const matching=variants.length?variants:[p.variation];
+ return `🔻 ${String(p.name).slice(0,180)}\n\n🎨 Các phân loại đạt giá:\n${matching.slice(0,3).map(v=>'• '+String(v.name).slice(0,100)+': '+money(v.price)).join('\n')}\n\n🏷 Giá chỉ từ: ${money(matching[0].price)}${p.variation.priceKind==='coupon'?'\n'+String(p.variation.offer||'Giá có ưu đãi theo phiên quét').slice(0,100):''}\n\nXu và ưu đãi bổ sung tùy tài khoản.`;
 }
 // Telegram entity offsets use UTF-16, as do JavaScript string offsets.
 export function alertEntities(text){
  const entities=[];let offset=0;
- for(const line of text.split('\n')){if(offset===0||line.startsWith('💰 ')||line.startsWith('🎨 '))entities.push({type:'bold',offset,length:line.length});offset+=line.length+1;}
+ for(const line of text.split('\n')){if(offset===0||line.startsWith('💰 ')||line.startsWith('🎨 ')||line.startsWith('🏷 '))entities.push({type:'bold',offset,length:line.length});else if(line.startsWith('• ')){const price=line.lastIndexOf(': ');if(price>=0)entities.push({type:'bold',offset:offset+price+2,length:line.length-price-2});}else if(line.startsWith('Xu và '))entities.push({type:'italic',offset,length:line.length});offset+=line.length+1;}
  return entities.filter(e=>e.length>0&&e.offset+e.length<=text.length);
 }
 export class TelegramService {
@@ -44,17 +45,19 @@ export class TelegramService {
   if(!this.cfg.telegramToken||!this.cfg.chatId) throw new Error('Chưa cấu hình Telegram. Cảnh báo đã được lưu để gửi sau.');
   await sleep(Math.max(0,this.lastSend+this.cfg.telegramInterval-Date.now())); this.lastSend=Date.now();
   if(!await valid())return null;
-  const link='\n\n🔗 '+(payload.affiliateUrl||payload.variation.url);
+  const link='\n\n'+(payload.kind==='reminder'?'🔗 ':'🛒 Mua ngay: ')+(payload.affiliateUrl||payload.variation.url);
   const text=alertText(payload).slice(0,Math.max(0,3900-link.length))+link;
-  const response=await this.fetcher(`https://api.telegram.org/bot${this.cfg.telegramToken}/sendMessage`,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:chatId,text,entities:alertEntities(text),link_preview_options:{is_disabled:true}})});
-  const data=await response.json(); if(!data.ok){const e=new Error(`Telegram: ${data.description||response.status}`);e.retryMs=(data.parameters?.retry_after||30)*1000; e.permanent=[400,401,403].includes(response.status);throw e;}
-  return data.result.message_id;
+  if(payload.kind!=='reminder'&&payload.imageUrl&&text.length<=1024){
+   try{return (await this.call('sendPhoto',{chat_id:chatId,photo:payload.imageUrl,caption:text,caption_entities:alertEntities(text),show_caption_above_media:false})).message_id;}
+   catch(error){if(!error.permanent||!/failed to get|wrong (?:file|type|remote)|invalid.*(?:photo|file|url)|photo.*invalid|image_process_failed|webpage_(?:curl_failed|media_empty)/i.test(error.message))throw error;if(!await valid())return null;}
+  }
+  return (await this.call('sendMessage',{chat_id:chatId,text,entities:alertEntities(text),link_preview_options:{is_disabled:true}})).message_id;
  }
 }
 export class AlertService {
  constructor(db,telegram){this.db=db;this.telegram=telegram;this.running=false;this.active=null;this.error=null;}
  async reserve(product,v,top,elapsed,db=this.db,scanToken=null) {
-  const payload={name:product.name,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
+  const payload={name:product.name,imageUrl:product.image_url||v.imageUrl||null,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
   await db.query(`INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
    VALUES($1,$2,$3,$4::jsonb,$5,(SELECT max(sent_at) FROM alerts WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND status='SENT'))
    ON CONFLICT(product_id,variation_key) DO UPDATE SET price=EXCLUDED.price,payload=EXCLUDED.payload,scan_token=EXCLUDED.scan_token,confirmed_at=now(),
@@ -98,8 +101,8 @@ export class AlertService {
   let lost=false;const heartbeat=setInterval(()=>{this.db.query("UPDATE alerts SET lease_until=now()+interval '60 seconds' WHERE id=$1 AND lease_token=$2",[alert.id,token]).then(r=>{if(!r.rowCount)lost=true;}).catch(()=>{lost=true;});},15000);heartbeat.unref();
   try {
    // Read the latest chosen link, including removal, for queued alerts and reminders.
-   const product=await this.db.one('SELECT affiliate_url FROM products WHERE id=$1',[alert.product_id]);
-   alert.payload={...alert.payload,affiliateUrl:product?.affiliate_url||null};
+   const product=await this.db.one('SELECT affiliate_url,image_url FROM products WHERE id=$1',[alert.product_id]);
+   alert.payload={...alert.payload,affiliateUrl:product?.affiliate_url||null,imageUrl:alert.payload.imageUrl||product?.image_url||null};
    const botKey=telegramBotKey(this.telegram.cfg);
    await this.db.transaction(async tx=>{
     const count=await tx.one('SELECT count(*) AS count FROM alert_deliveries WHERE alert_id=$1',[alert.id]);if(Number(count.count))return;

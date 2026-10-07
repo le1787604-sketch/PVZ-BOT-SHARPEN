@@ -42,6 +42,13 @@ export function priceNumber(value) {
  const parsed=/^\d+(\.\d{1,2})?$/.test(raw)?Number(raw):Number(raw.replace(/[. ,₫đVND]/g,''));
  return Number.isSafeInteger(parsed)&&parsed>=0?parsed:null;
 }
+export function productImage(fields,html='') {
+ const gallery=fields?.skuGalleries?.['0']??Object.values(fields?.skuGalleries||{}).find(Array.isArray)??[];
+ const candidates=[...gallery.filter(i=>i.type==='img').map(i=>i.src||i.poster),fields?.product?.image,fields?.product?.imageUrl,
+  html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)/i)?.[1],html.match(/<meta\b[^>]*content=["']([^"']+)["'][^>]*property=["']og:image/i)?.[1]];
+ for(const value of candidates){if(typeof value!=='string')continue;try{const url=new URL(value.replace(/&amp;/g,'&'),'https://www.lazada.vn');if(url.protocol==='https:'&&!url.username&&!url.password&&['lazcdn.com','slatic.net','lazada.vn'].some(host=>url.hostname===host||url.hostname.endsWith('.'+host)))return url.href;}catch{}}
+ return null;
+}
 export function *variationsFrom(fields,productUrl) {
  const props=new Map(); for(const prop of fields.skuBase.props||[]) for(const v of prop.values||[]) props.set(`${prop.pid}:${v.vid}`,v.name);
  for(const sku of fields.skuBase.skus) {
@@ -184,7 +191,8 @@ export class LazadaAdapter {
   const missingPrice=fields.skuBase.skus.some(sku=>{const p=fields.skuInfos[String(sku.skuId)]?.price;return priceNumber(p?.salePrice?.value??p?.salePrice??p?.price?.value??p?.price)===null;});
   if(missingPrice){const detailed=await session.detail(productUrl),expected=new Set(fields.skuBase.skus.map(s=>String(s.skuId))),actual=new Set(detailed.skuBase.skus.map(s=>String(s.skuId)));if(expected.size!==actual.size||[...expected].some(id=>!actual.has(id)))throw new AppError('INCOMPLETE_VARIATIONS','Danh sách phân loại và dữ liệu giá không khớp. Không ghi nhận kết quả quét một phần.');fields=detailed;}
   const name=fields.product?.title ?? fields.product?.name ?? product.name;
-  const variations=[...variationsFrom(fields,productUrl)].map(v=>({...v,productName:String(name).slice(0,250)}));
+  const imageUrl=productImage(fields,text);
+  const variations=[...variationsFrom(fields,productUrl)].map(v=>({...v,productName:String(name).slice(0,250),imageUrl}));
   return {variations,observedAt:Date.now()};
  }
  async resolveStore(value) {
