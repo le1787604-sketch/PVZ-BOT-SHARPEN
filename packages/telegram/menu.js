@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { telegramBotKey } from './index.js';
 import { createHash,randomBytes } from 'node:crypto';
-import { AppError,lazadaUrl,productEditSchema,affiliateUrlSchema,sleep } from '../shared/index.js';
+import { AppError,lazadaUrl,productLink,productEditSchema,affiliateUrlSchema,sleep } from '../shared/index.js';
 import { DurableQueue } from '../queue/index.js';
 import { scanWindow } from '../shared/scan-window.js';
 const html=v=>String(v??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -28,6 +28,24 @@ export class TelegramMenu {
   if(useReply)this.keyboardMode(flow);
   if(s){s.messages=[...(s.messages||[]),m.message_id].slice(-90);await this.save(s);}return m;
  }
+ async sendProduct(p,text,keyboard=back,s=null){
+  const url=p.affiliate_url||p.fetch_url||p.normalized_url;
+  if(url)text+='\n\n🛒 <a href="'+html(url).replace(/"/g,'&quot;')+'">Xem sản phẩm</a>';
+  if(!p.image_url)return this.send(text,keyboard,s);
+  const fitsCaption=text.length<=1024;
+  const flow=Boolean(s),useReply=keyboard===back||keyboard===null;
+  if(!useReply)await this.ensureKeyboard(flow);
+  let m;
+  try{m=await this.telegram.call('sendPhoto',{chat_id:this.chatId(),photo:p.image_url,...(fitsCaption?{caption:text,parse_mode:'HTML',reply_markup:useReply?replyKeyboard(flow):{inline_keyboard:keyboard}}:{})});}
+  catch(error){
+   if(!error.permanent||!/failed to get|wrong (?:file|type|remote)|invalid.*(?:photo|file|url)|photo.*invalid|image_process_failed|webpage_(?:curl_failed|media_empty)/i.test(error.message))throw error;
+   return this.send(text,keyboard,s);
+  }
+  if(useReply&&fitsCaption)this.keyboardMode(flow);
+  if(s){s.messages=[...(s.messages||[]),m.message_id].slice(-90);await this.save(s);}
+  if(!fitsCaption)return this.send(text,keyboard,s);
+  return m;
+ }
  async cleanup(s){if(!s?.messages?.length)return;try{await this.telegram.call('deleteMessages',{chat_id:this.chatId(),message_ids:[...new Set(s.messages)].slice(-100)});}catch{this.error='Đã lưu sản phẩm, nhưng Telegram chưa cho dọn hết tin nhắn nhập liệu.';}}
  async cancel(){const s=await this.state();if(s?.draftId)await this.db.transaction(async tx=>{await tx.query("DELETE FROM jobs WHERE kind='SCAN' AND ref_id=$1 AND EXISTS(SELECT 1 FROM products WHERE id=$1 AND telegram_draft)",[s.draftId]);await tx.query('DELETE FROM products WHERE id=$1 AND telegram_draft',[s.draftId]);});await this.clear();await this.cleanup(s);}
  async menu(){await this.send('🎯 <b>LAZADA PRICE HUNTER</b>\n━━━━━━━━━━━━━━━━━━━━\nDanh sách chung: mọi người có thể thêm/sửa sản phẩm và cùng nhận cảnh báo. /stop để ngừng nhận tin.\n\nBấm nút lớn dưới ô nhắn tin để thêm hoặc quản lý sản phẩm 👇',null);}
@@ -42,13 +60,13 @@ export class TelegramMenu {
   return `✅ <b>${title}</b>\n━━━━━━━━━━━━━━━━━━━━\n📦 <b>${html(p.name)}</b>\n\n💰 Giá hiện tại: <b>${money(p.lowest_price)}</b>\n🎨 ${html(p.lowest_variation||'Chưa có phân loại')}\n${p.top3?.[0]?.priceKind==='coupon'?'🏷 Giá có ưu đãi theo phiên Lazada\n':''}\n📉 Giá đáy: <b>${p.min_price==null?'Không giới hạn':money(p.min_price)}</b>\n🎯 Giá mua được: <b>${p.max_price==null?'Không giới hạn':money(p.max_price)}</b>\n⏱ Chu kỳ quét: <b>${p.scan_interval===60?'1 phút':p.scan_interval+' giây'}</b>\n📍 Trạng thái: ${p.status==='PAUSED'?'Tạm dừng':p.status==='BLOCKED'?'Cần cập nhật cookie':'Đang theo dõi'}\n${p.error_message?'⚠️ '+html(p.error_message)+'\n':''}━━━━━━━━━━━━━━━━━━━━\nĐã đồng bộ với dashboard web.`;
  }
  edits(p){return [[button('📉 Sửa giá đáy','edit:'+p.id+':min'),button('🎯 Sửa giá mua được','edit:'+p.id+':max')],[button('⏱ Sửa thời gian quét','edit:'+p.id+':time'),button('🔗 Sửa link affiliate','edit:'+p.id+':aff')],[{text:'🛒 Mở sản phẩm',url:p.affiliate_url||p.fetch_url||p.normalized_url}],[button('⬅️ Danh sách','list:0'),button('🏠 Menu chính','home')]];}
- async show(id,title){const p=await this.product(id);await this.send(this.card(p,title),this.edits(p));}
+ async show(id,title){const p=await this.product(id);await this.sendProduct(p,this.card(p,title),this.edits(p));}
  times(s){return [[10,20,30,60].map(n=>button(n===60?'1 phút':n+'s','time:'+s.rev+':'+n)),...back];}
- async start(){await this.cancel();const s={step:'link',rev:randomBytes(4).toString('hex'),messages:[],startedAt:Date.now()};await this.send('➕ <b>THÊM SẢN PHẨM · 1/4</b>\n\nGửi link sản phẩm Lazada. Web sẽ quét tên và giá, rồi bot báo lại cho bạn.',back,s);}
+ async start(){await this.cancel();const s={step:'link',rev:randomBytes(4).toString('hex'),messages:[],startedAt:Date.now()};await this.send('➕ <b>THÊM SẢN PHẨM · 1/4</b>\n\nGửi link sản phẩm Lazada. Bot sẽ hiện ảnh, tên và giá sau khi web lấy được dữ liệu.',back,s);return s;}
  async lookup(text,s){
   const url=this.adapter?await this.adapter.resolveProduct(text):lazadaUrl(text.trim());const existing=await this.db.one('SELECT * FROM products WHERE lazada_product_id=$1',[url.id]);
   if(existing?.telegram_draft)throw new AppError('DRAFT_EXISTS','Sản phẩm này đang được nhập. Về menu chính rồi thử lại.');
-  if(existing){if(!existing.last_scan_at)throw new AppError('NOT_READY','Sản phẩm này đã có trên web nhưng chưa quét thành công. Kiểm tra cookie rồi thử lại.');s.productId=existing.id;s.step='min';await this.send('📦 <b>'+html(existing.name)+'</b>\n💰 Giá gần nhất: '+money(existing.lowest_price)+'\n\n<b>Bước 2/4 · Giá đáy</b>\nNhập số tiền, ví dụ <code>300000</code>. Nhập <code>0</code> nếu không cần giới hạn dưới.',back,s);return;}
+  if(existing){if(!existing.last_scan_at)throw new AppError('NOT_READY','Sản phẩm này đã có trên web nhưng chưa quét thành công. Kiểm tra cookie rồi thử lại.');s.productId=existing.id;s.step='min';await this.sendProduct(existing,'📦 <b>'+html(existing.name)+'</b>\n💰 Giá gần nhất: '+money(existing.lowest_price)+'\n🎨 '+html(existing.lowest_variation||'')+'\n\n<b>Bước 2/4 · Giá đáy</b>\nNhập số tiền, ví dụ <code>300000</code>. Nhập <code>0</code> nếu không cần giới hạn dưới.',back,s);return;}
   const p=await this.db.one("INSERT INTO products(lazada_product_id,normalized_url,fetch_url,source,telegram_draft) VALUES($1,$2,$3,'TELEGRAM',true) ON CONFLICT DO NOTHING RETURNING id",[url.id,url.url,url.fetchUrl]);if(!p)throw new AppError('DUPLICATE','Sản phẩm vừa được thêm ở nơi khác. Gửi lại link.');
   s.draftId=p.id;s.productId=p.id;s.step='lookup';await this.save(s);await new DurableQueue(this.db).enqueue('SCAN',p.id,1);
   await this.send('🔎 Web đang quét tên, phân loại và giá sản phẩm…\nBot sẽ báo lại sau khi có kết quả.',back,s);
@@ -57,7 +75,7 @@ export class TelegramMenu {
   if(!p){await this.clear();return;}
   if(p.error_code){s.step='lookupRetry';await this.send('⚠️ Chưa lấy được giá: '+html(p.error_message||p.error_code)+'\nCập nhật cookie trên web nếu cần, rồi bấm Thử lại.',[[button('🔄 Thử lại','retry:'+s.rev)],...back],s);return;}
   if(!p.last_scan_at){const blocked=await this.db.one("SELECT value FROM settings WHERE key='lazada_blocked'");if(blocked){s.step='lookupRetry';await this.send('⚠️ Web đang dừng quét vì Lazada cần đăng nhập hoặc xác minh. Cập nhật cookie trên web, rồi bấm Thử lại.',[[button('🔄 Thử lại','retry:'+s.rev)],...back],s);}else await new DurableQueue(this.db).enqueue('SCAN',p.id,1);return;}
-  s.step='min';await this.send('📦 <b>'+html(p.name)+'</b>\n💰 Giá hiện tại: <b>'+money(p.lowest_price)+'</b>\n🎨 '+html(p.lowest_variation||'')+'\n\n<b>Bước 2/4 · Giá đáy</b>\nNhập số tiền, ví dụ <code>300000</code>. Nhập <code>0</code> nếu không cần giới hạn dưới.',back,s);
+  s.step='min';await this.sendProduct(p,'📦 <b>'+html(p.name)+'</b>\n💰 Giá hiện tại: <b>'+money(p.lowest_price)+'</b>\n🎨 '+html(p.lowest_variation||'')+'\n\n<b>Bước 2/4 · Giá đáy</b>\nNhập số tiền, ví dụ <code>300000</code>. Nhập <code>0</code> nếu không cần giới hạn dưới.',back,s);
  }
  amount(text){const raw=text.trim().replace(/[. ,₫đ]/g,'');if(!/^\d{1,15}$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw new AppError('INVALID_PRICE','Nhập số tiền không âm, ví dụ 300000 hoặc 300.000.');return Number(raw);}
  async finish(s,seconds){
@@ -86,7 +104,7 @@ export class TelegramMenu {
   if(text===labels.list){await this.cancel();await this.list();return;}
   if(text===labels.home||text===labels.cancel){await this.cancel();await this.menu();return;}
   if(/^\/stop(?:@\w+)?$/.test(text)){await this.db.query('UPDATE telegram_subscribers SET active=false WHERE bot_key=$1 AND chat_id=$2',[telegramBotKey(this.telegram.cfg),String(this.chatId())]);await this.cancel();await this.send('🔕 Đã ngừng nhận cảnh báo. Gửi /start để bật lại.');return;}if(/^\/start(?:@\w+)?(?:\s.*)?$/.test(text))await this.db.query('UPDATE telegram_subscribers SET active=true WHERE bot_key=$1 AND chat_id=$2',[telegramBotKey(this.telegram.cfg),String(this.chatId())]);if(/^\/(start|menu|cancel)(?:@\w+)?(?:\s.*)?$/.test(text)){await this.cancel();await this.menu();return;}if(/^\/add(?:@\w+)?$/.test(text)){await this.start();return;}if(/^\/products(?:@\w+)?$/.test(text)){await this.cancel();await this.list();return;}
-  const s=await this.state();if(!s){await this.menu();return;}s.messages=[...(s.messages||[]),m.message_id].slice(-90);await this.save(s);
+  let s=await this.state();if(!s){let link=false;try{productLink(text);link=true;}catch{}if(!link){await this.menu();return;}s=await this.start();}s.messages=[...(s.messages||[]),m.message_id].slice(-90);await this.save(s);
   try{if(s.step==='link')await this.lookup(text,s);else if(s.step==='min'){s.min=this.amount(text);s.step='max';await this.send('<b>Bước 3/4 · Giá mua được</b>\n\nNhập giá cao nhất bạn chấp nhận mua, ví dụ <code>600000</code>. Giá này phải lớn hơn hoặc bằng giá đáy '+money(s.min)+'.',back,s);}else if(s.step==='max'){s.max=this.amount(text);if(s.max<s.min)throw new AppError('INVALID_BOUNDS','Giá mua được phải lớn hơn hoặc bằng giá đáy. Nhập lại giá mua được.');s.step='time';await this.send('<b>Bước 4/4 · Thời gian quét</b>\n\nChọn chu kỳ quét (gồm thời gian quét và nghỉ):',this.times(s),s);}else if(s.step==='edit'&&s.field!=='time')await this.editValue(s,s.field==='aff'?text:this.amount(text));else await this.send(s.step==='lookup'?'Web đang lấy giá, bạn chờ một chút nhé.':'Bấm nút bên dưới để tiếp tục hoặc về menu chính.',s.step==='time'?this.times(s):back,s);
   }catch(e){await this.send('⚠️ '+html(e.name==='ZodError'?(s.field==='aff'?'Link affiliate không hợp lệ. Dán link https:// hoặc nhập 0 để bỏ.':'Giá đáy không được vượt giá mua được. Hãy nhập lại.'):e.code?e.message:'Chưa xử lý được. Thử lại hoặc về menu chính.'),back,s);}
  }
