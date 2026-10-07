@@ -49,6 +49,15 @@ export function productImage(fields,html='') {
  for(const value of candidates){if(typeof value!=='string')continue;try{const url=new URL(value.replace(/&amp;/g,'&'),'https://www.lazada.vn');if(url.protocol==='https:'&&!url.username&&!url.password&&['lazcdn.com','slatic.net','lazada.vn'].some(host=>url.hostname===host||url.hostname.endsWith('.'+host)))return url.href;}catch{}}
  return null;
 }
+export function stockStatus(info){
+ const flag=v=>v===true||v==='true'||v===1||v==='1';
+ const numeric=v=>{if(typeof v!=='number'&&typeof v!=='string'||String(v).trim()==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;};
+ const quantities=[info.stock,info.quantity,info.quantityInfo?.totalQuantity,info.quantity?.totalQuantity,info.quantity?.limit?.max].map(numeric).filter(v=>v!==null);
+ if(flag(info.isSoldOut)||flag(info.outOfStock)||quantities.some(v=>v===0)||/hết hàng|out of stock|sold out/i.test(String(info.quantity?.text||'')))return 'OUT_OF_STOCK';
+ if(info.operation?.type==='wishlist'||flag(info.operation?.disable)||info.available===false||info.inStock===false)return 'UNAVAILABLE';
+ if(quantities.some(v=>v>0)||info.available===true||info.inStock===true)return 'IN_STOCK';
+ return 'UNKNOWN';
+}
 export function *variationsFrom(fields,productUrl) {
  const props=new Map(); for(const prop of fields.skuBase.props||[]) for(const v of prop.values||[]) props.set(`${prop.pid}:${v.vid}`,v.name);
  for(const sku of fields.skuBase.skus) {
@@ -59,11 +68,10 @@ export function *variationsFrom(fields,productUrl) {
   const couponPrice=info.price?.isShowCoupon===false?null:priceNumber(info.price?.coupon?.priceNumber);
   const hasOffer=couponPrice!==null&&couponPrice<basePrice;
   const price=hasOffer?couponPrice:basePrice;
-  const stock=Number(info.stock ?? info.quantity ?? info.quantityInfo?.totalQuantity);
-  const available=!(info.isSoldOut===true || info.stock===0 || stock===0);
+  const availability=stockStatus(info),available=availability==='IN_STOCK';
   const name=String(sku.propPath||'').split(';').map(v=>props.get(v)||v).filter(Boolean).join(' / ')||'Mặc định';
   const url=new URL(productUrl);url.pathname=url.pathname.replace(/-s\d+(?=\.html$)/,`-s${sku.skuId}`);url.searchParams.set('skuId',sku.skuId);
-  yield {id:String(sku.skuId),name,price,basePrice,priceKind:hasOffer?'coupon':'sale',offer:hasOffer?String(info.price.coupon.desc||'Giá có ưu đãi').slice(0,200):null,url:url.href,available};
+  yield {id:String(sku.skuId),name,price,basePrice,priceKind:hasOffer?'coupon':'sale',offer:hasOffer?String(info.price.coupon.desc||'Giá có ưu đãi').slice(0,200):null,url:url.href,available,stockStatus:availability};
  }
 }
 export class HttpSession {

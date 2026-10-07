@@ -64,3 +64,12 @@ Thay thế quy tắc dừng chung ngay khi một cookie bị xác minh ở các 
 - Cả lấy giá, giải link chia sẻ và tìm cửa hàng đều chọn phiên hợp lệ. Mọi phiên giữ chung 12 request/phút, khoảng cách 5 giây và cooldown lỗi 429/giới hạn truy cập.
 - Không còn phiên dùng được thì dừng chung, cần người dùng xử lý. Không tự giải xác minh hay tự probe.
 - Số liệu hai-cookie trước thay đổi kết thúc ở lần chặn đầu tiên; không dùng để đánh giá chính sách mới này.
+
+## Sửa cảnh báo sai khi phân loại hết hàng
+
+- Lỗi cũ: ép `info.quantity` dạng object sang Number tạo NaN, sau đó mặc định coi còn hàng. Dữ liệu mẫu MTOP đã lưu có SKU hết hàng với `quantity.limit.max=0`, `quantity.text=Hết hàng` và `operation.type=wishlist`.
+- Đọc lượng hàng trực tiếp và giới hạn mua, cờ sold-out, dòng báo hết hàng, nút wishlist/disable. Chỉ coi IN_STOCK khi có bằng chứng dương; dữ liệu không rõ là UNKNOWN và không gửi cảnh báo.
+- Top giá hiện tại và alert_watch chỉ chứa phân loại được xác nhận mua được. Khi không còn hàng, lượt quét mới xóa xác nhận cũ; sản phẩm vẫn giữ trong danh sách và tiếp tục được kiểm tra theo lịch.
+- Trước mọi lần gửi (cả tin đầu tiên và reminder), kiểm tra lại watch, scan token, giá/ngưỡng và stockStatus IN_STOCK. Payload cũ chưa có chứng nhận tồn kho không được dùng để gửi.
+- Nếu tất cả phân loại hết hàng, hiển thị Hết hàng. Không xác nhận được phân loại nào mua được thì hiển thị Chưa xác nhận còn hàng, không gọi là hết hàng chắc chắn.
+- Tin đã gửi không thể bảo đảm sản phẩm vẫn còn khi người nhận mở link; quyết định gửi dựa trên kết quả quét mới nhất, không phải kiểm tra theo từng người nhận bằng request bổ sung.

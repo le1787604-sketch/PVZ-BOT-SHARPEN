@@ -57,6 +57,7 @@ export class TelegramService {
 export class AlertService {
  constructor(db,telegram){this.db=db;this.telegram=telegram;this.running=false;this.active=null;this.error=null;}
  async reserve(product,v,top,elapsed,db=this.db,scanToken=null) {
+  if(v.available!==true||v.stockStatus!=='IN_STOCK')return null;
   const payload={name:product.name,imageUrl:product.image_url||v.imageUrl||null,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
   return db.one(`WITH confirmed AS (INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
    VALUES($1,$2,$3,$4::jsonb,$5,(SELECT max(sent_at) FROM alerts WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND status='SENT'))
@@ -76,6 +77,7 @@ export class AlertService {
     AND NOT EXISTS(SELECT 1 FROM settings WHERE key='lazada_blocked')
     AND w.last_sent_at IS NOT NULL AND w.last_sent_at<=now()-interval '30 seconds'
     AND w.confirmed_at>=w.last_sent_at+interval '30 seconds'
+      AND w.payload->'variation'->>'stockStatus'='IN_STOCK' AND w.payload->'variation'->>'available'='true'
     AND (p.min_price IS NOT NULL OR p.max_price IS NOT NULL)
     AND (p.min_price IS NULL OR w.price>=p.min_price) AND (p.max_price IS NULL OR w.price<=p.max_price)
     AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.product_id=w.product_id AND a.variation_key=w.variation_key AND a.price=w.price AND a.status IN ('PENDING','RUNNING'))
@@ -88,10 +90,10 @@ export class AlertService {
   });
  }
  async reminderValid(alert){
-  const w=await this.db.one(`SELECT w.price,w.scan_token,w.confirmed_at,p.last_scan_token,p.status,p.error_code,p.min_price,p.max_price,
+  const w=await this.db.one(`SELECT w.price,w.scan_token,w.confirmed_at,w.payload,p.last_scan_token,p.status,p.error_code,p.min_price,p.max_price,
    EXISTS(SELECT 1 FROM settings WHERE key='lazada_blocked') AS blocked
    FROM alert_watch w JOIN products p ON p.id=w.product_id WHERE w.product_id=$1 AND w.variation_key=$2`,[alert.product_id,alert.variation_key]);
-  return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
+  return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.payload?.variation?.available===true&&w.payload?.variation?.stockStatus==='IN_STOCK'&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
  }
  async tick(){
   if(scanWindow().active)return;
@@ -115,7 +117,7 @@ export class AlertService {
    });
    const deliveries=(await this.db.query("SELECT chat_id FROM alert_deliveries WHERE alert_id=$1 AND status='PENDING' ORDER BY chat_id",[alert.id])).rows;
    for(const d of deliveries){if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
-    const valid=async()=>{if(lost||telegramBotKey(this.telegram.cfg)!==botKey)return false;const member=await this.db.one('SELECT active FROM telegram_subscribers WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);return member?.active!==false&&(alert.payload.kind!=='reminder'||await this.reminderValid(alert));};
+    const valid=async()=>{if(lost||telegramBotKey(this.telegram.cfg)!==botKey)return false;const member=await this.db.one('SELECT active FROM telegram_subscribers WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);return member?.active!==false&&await this.reminderValid(alert);};
     try{const id=await this.telegram.send(alert.payload,valid,d.chat_id);await this.db.query("UPDATE alert_deliveries SET status=$3,message_id=$4,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,id==null?'SKIPPED':'SENT',id]);}
     catch(e){if(!e.permanent)throw e;await this.db.query("UPDATE alert_deliveries SET status='FAILED',error_message=$3 WHERE alert_id=$1 AND chat_id=$2",[alert.id,d.chat_id,String(e.message).slice(0,250)]);if(/blocked|deactivated|chat not found/i.test(e.message))await this.db.query('UPDATE telegram_subscribers SET active=false WHERE bot_key=$1 AND chat_id=$2',[botKey,d.chat_id]);}
    }
