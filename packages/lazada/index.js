@@ -77,7 +77,7 @@ export class HttpSession {
   try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;event.bytes=size;if(size>this.cfg.maxBytes)throw new AppError('RESPONSE_TOO_LARGE','Dữ liệu Lazada vượt giới hạn bộ nhớ an toàn.');chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   return Buffer.concat(chunks,size).toString('utf8');
  }
- metadata(url,kind){const target=new URL(url);return {kind,itemId:target.pathname.match(/-i(\d+)/)?.[1]||null,skuId:target.pathname.match(/-s(\d+)/)?.[1]||null};}
+ metadata(url,kind){const target=new URL(url),identity=target.pathname.match(/(?:-i|\/i)(\d+)(?:-s(\d+))?\.html$/);return {kind,itemId:identity?.[1]||null,skuId:identity?.[2]||null};}
  async resolveProductLink(value){
   let target=productLink(value);const visited=new Set();
   for(let hop=0;hop<6;hop++){

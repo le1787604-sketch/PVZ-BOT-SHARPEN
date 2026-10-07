@@ -80,7 +80,7 @@ export class StoreDiscoveryService {
 }
 export class ScanScheduler {
  constructor(db,queue,worker,discovery,cfg,guard=new ResourceGuard(cfg)){
-  Object.assign(this,{db,queue,worker,discovery,cfg,guard});this.slots=Array.from({length:cfg.maxWorkers},(_,i)=>({id:i+1,state:'IDLE',job:null}));this.tasks=new Set();this.running=false;this.blocked=null;this.error=null;this.tickCount=0;
+  Object.assign(this,{db,queue,worker,discovery,cfg,guard});this.slots=Array.from({length:cfg.maxWorkers},(_,i)=>({id:i+1,state:'IDLE',job:null}));this.tasks=new Set();this.running=false;this.blocked=null;this.error=null;this.tickCount=0;this.policyTail=Promise.resolve();
  }
  async execute(slot,job){
   slot.state='SCANNING';slot.job={kind:job.kind,id:job.ref_id};
@@ -108,7 +108,9 @@ export class ScanScheduler {
    });
   }finally{clearInterval(heartbeat);slot.state='IDLE';slot.job=null;}
  }
- async tick(){
+ withPolicy(fn){const task=this.policyTail.catch(()=>{}).then(fn);this.policyTail=task;return task;}
+ async tick(){return this.withPolicy(()=>this.tickState());}
+ async tickState(){
   const window=scanWindow();if(this.nightMode!==window.active){await this.queue.applyScanWindow(window);this.nightMode=window.active;}
   if(window.active)return;
   await this.queue.recover();this.queueMetrics=await this.queue.metrics();
@@ -122,7 +124,7 @@ export class ScanScheduler {
    if(!this.tasks.size&&traffic?.canProbe()){
     const product=await this.db.one("SELECT COALESCE(fetch_url,normalized_url) AS url FROM products WHERE status='BLOCKED' OR status='ACTIVE' ORDER BY next_scan_at LIMIT 1");
     if(product&&await traffic.beginProbe()){
-     try{productFields(await this.worker.adapter.session.fetchPage(product.url,true));await traffic.finishProbe(true);await this.resume(false);}
+     try{productFields(await this.worker.adapter.session.fetchPage(product.url,true));await traffic.finishProbe(true);await this.resumeState(false);}
      catch{await traffic.finishProbe(false);}
     }
    }
@@ -136,7 +138,14 @@ export class ScanScheduler {
   }
  }
  async run(){this.running=true;while(this.running){try{await this.tick();this.error=null;}catch(e){this.error='Mất kết nối cơ sở dữ liệu. Đang thử lại.';}await sleep(1000);}}
- async resume(resetTraffic=true){if(resetTraffic)await this.worker.adapter.session?.traffic?.resume();await this.db.transaction(async tx=>{await tx.query("UPDATE products SET status='ACTIVE',next_scan_at=now(),error_code=NULL,error_message=NULL WHERE status='BLOCKED'");await tx.query("UPDATE products SET last_scan_token=NULL WHERE status='ACTIVE'");await tx.query("DELETE FROM settings WHERE key='lazada_blocked'");await tx.query("UPDATE jobs SET available_at=now(),attempts=0 WHERE status='PENDING'");});this.blocked=null;}
+ async resume(resetTraffic=true){return this.withPolicy(()=>this.resumeState(resetTraffic));}
+ async resumeState(resetTraffic=true){
+  // A scheduler read of the old blocked setting must finish before a reset.
+  // Also drain old worker results so they cannot restore that setting later.
+  await Promise.allSettled([...this.tasks]);
+  if(resetTraffic)await this.worker.adapter.session?.traffic?.resume();
+  await this.db.transaction(async tx=>{await tx.query("UPDATE products SET status='ACTIVE',next_scan_at=now(),error_code=NULL,error_message=NULL WHERE status='BLOCKED'");await tx.query("UPDATE products SET last_scan_token=NULL WHERE status='ACTIVE'");await tx.query("DELETE FROM settings WHERE key='lazada_blocked'");await tx.query("UPDATE jobs SET available_at=now(),attempts=0 WHERE status='PENDING'");});this.blocked=null;
+ }
  async stop(){this.running=false;await Promise.allSettled([...this.tasks]);this.guard.close();}
  status(){return {workers:this.slots,concurrency:this.guard.limit,memoryMb:Math.round((this.guard.rss||process.memoryUsage().rss)/1048576),lagMs:Math.round(this.guard.lagMs||0),pressure:this.guard.pressure,resourceState:this.guard.load||'NORMAL',queueMetrics:this.queueMetrics,scanWindow:scanWindow(),blocked:this.blocked,error:this.error};}
 }

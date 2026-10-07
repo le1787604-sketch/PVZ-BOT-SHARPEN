@@ -15,7 +15,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
  const app=express();app.disable('x-powered-by');app.set('trust proxy',1);app.use(express.json({limit:'16kb'}));
  app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"});next();});
  app.get('/healthz',(req,res)=>res.json({ok:true}));
- app.get('/readyz',(req,res)=>res.status(ready()?200:503).json({ok:ready()}));
+ app.get('/readyz',(req,res)=>res.status(ready()?200:503).json({ok:ready(),revision:process.env.RENDER_GIT_COMMIT?.slice(0,7)||null}));
  const key=cfg.adminToken||randomBytes(32).toString('hex');let loginAttempts=0,loginWindow=Date.now();
  const sign=s=>createHmac('sha256',key).update(s).digest('hex');
  app.post('/api/login',(req,res)=>{
