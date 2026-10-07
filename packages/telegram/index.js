@@ -59,15 +59,16 @@ export class AlertService {
  async reserve(product,v,top,elapsed,db=this.db,scanToken=null) {
   if(v.available!==true||v.stockStatus!=='IN_STOCK')return null;
   const payload={name:product.name,imageUrl:product.image_url||v.imageUrl||null,store:product.source_store_name,min:product.min_price,max:product.max_price,affiliateUrl:product.affiliate_url||null,variation:v,top:[...top],elapsed,detectedAt:new Date().toISOString()};
-  return db.one(`WITH confirmed AS (INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
-   VALUES($1,$2,$3,$4::jsonb,$5,(SELECT max(sent_at) FROM alerts WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND status='SENT'))
+  return db.one(`WITH previous AS (SELECT payload->>'saleEpisode' AS episode FROM alert_watch WHERE product_id=$1 AND variation_key=$2),
+   confirmed AS (INSERT INTO alert_watch(product_id,variation_key,price,payload,scan_token,last_sent_at)
+   VALUES($1,$2,$3,$4::jsonb||jsonb_build_object('saleEpisode',COALESCE((SELECT COALESCE(episode,'legacy') FROM previous),$6)),$5,NULL)
    ON CONFLICT(product_id,variation_key) DO UPDATE SET price=EXCLUDED.price,payload=EXCLUDED.payload,scan_token=EXCLUDED.scan_token,confirmed_at=now(),
    last_sent_at=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.last_sent_at ELSE EXCLUDED.last_sent_at END,
    pending_alert_id=CASE WHEN alert_watch.price=EXCLUDED.price THEN alert_watch.pending_alert_id ELSE NULL END
-   RETURNING product_id)
+   RETURNING product_id,payload)
    INSERT INTO alerts(product_id,variation_key,price,fingerprint,payload)
-   SELECT $1,$2,$3,$6,$4::jsonb FROM confirmed WHERE NOT EXISTS(SELECT 1 FROM alerts WHERE fingerprint=$6)
-   ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[product.id,v.id,v.price,JSON.stringify(payload),scanToken,`${product.id}:${v.id}:${v.price}`]);
+   SELECT $1,$2,$3,concat($1::text,':',$2::text,':',$3::text,CASE WHEN payload->>'saleEpisode'='legacy' THEN '' ELSE ':'||(payload->>'saleEpisode') END),payload FROM confirmed
+   ON CONFLICT(fingerprint) DO NOTHING RETURNING id`,[product.id,v.id,v.price,JSON.stringify(payload),scanToken,randomUUID()]);
  }
  async scheduleReminder(){
   if(!this.db.transaction)return;
@@ -93,7 +94,7 @@ export class AlertService {
   const w=await this.db.one(`SELECT w.price,w.scan_token,w.confirmed_at,w.payload,p.last_scan_token,p.status,p.error_code,p.min_price,p.max_price,
    EXISTS(SELECT 1 FROM settings WHERE key='lazada_blocked') AS blocked
    FROM alert_watch w JOIN products p ON p.id=w.product_id WHERE w.product_id=$1 AND w.variation_key=$2`,[alert.product_id,alert.variation_key]);
-  return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.payload?.variation?.available===true&&w.payload?.variation?.stockStatus==='IN_STOCK'&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
+  return Boolean(w&&!w.blocked&&w.status==='ACTIVE'&&!w.error_code&&w.payload?.saleEpisode===alert.payload?.saleEpisode&&w.payload?.variation?.available===true&&w.payload?.variation?.stockStatus==='IN_STOCK'&&w.scan_token===w.last_scan_token&&Number(w.price)===Number(alert.price)&&priceMatches(Number(w.price),w.min_price,w.max_price));
  }
  async tick(){
   if(scanWindow().active)return;
@@ -124,7 +125,7 @@ export class AlertService {
    if(lost)throw new AppError('LEASE_LOST','Lượt gửi đã hết quyền xử lý.');
    const summary=await this.db.one("SELECT count(*) FILTER(WHERE status='SENT') AS sent,count(*) FILTER(WHERE status='FAILED') AS failed,max(message_id) AS message_id FROM alert_deliveries WHERE alert_id=$1",[alert.id]);
    const status=Number(summary.sent)?'SENT':Number(summary.failed)?'FAILED':'CANCELLED';
-   await this.db.transaction(async tx=>{const sent=await tx.query("UPDATE alerts SET status=$3,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END,message_id=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2",[alert.id,token,status,summary.message_id]);if(sent.rowCount&&status==='SENT')await tx.query('UPDATE alert_watch SET last_sent_at=now(),pending_alert_id=NULL WHERE product_id=$1 AND variation_key=$2 AND price=$3',[alert.product_id,alert.variation_key,alert.price]);});this.error=status==='FAILED'?'Không gửi được cảnh báo đến người nhận.':null;
+   await this.db.transaction(async tx=>{const sent=await tx.query("UPDATE alerts SET status=$3,sent_at=CASE WHEN $3='SENT' THEN now() ELSE NULL END,message_id=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2",[alert.id,token,status,summary.message_id]);if(sent.rowCount&&status==='SENT')await tx.query("UPDATE alert_watch SET last_sent_at=now(),pending_alert_id=NULL WHERE product_id=$1 AND variation_key=$2 AND price=$3 AND payload->>'saleEpisode' IS NOT DISTINCT FROM $4",[alert.product_id,alert.variation_key,alert.price,alert.payload.saleEpisode??null]);});this.error=status==='FAILED'?'Không gửi được cảnh báo đến người nhận.':null;
   }
   catch(e){if(e.code==='LEASE_LOST'||lost)return;this.error=e.message; await this.db.query("UPDATE alerts SET status=$3,available_at=now()+($4::int*interval '1 millisecond'),lease_token=NULL,lease_until=NULL,error_message=$5 WHERE id=$1 AND lease_token=$2",[alert.id,token,e.permanent?'FAILED':'PENDING',Math.min(e.retryMs||Math.max(1000,2**Math.min(alert.attempts,8)*1000),300000),String(e.message).slice(0,250)]);}
   finally{clearInterval(heartbeat);this.active=null;}

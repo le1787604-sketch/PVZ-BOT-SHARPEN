@@ -24,9 +24,9 @@ export class ScanWorker {
  async scan(id,lease){
   const write=fn=>lease?lease.run(fn):this.db.transaction?this.db.transaction(fn):fn(this.db);
   const p=await this.db.product(id);if(!p||p.status!=='ACTIVE')return;
-  const start=Date.now(),top=[],freshVariations=[],scanToken=randomUUID();let count=0,available=0,soldOut=0,cached=false,observedAt=null;
+  const start=Date.now(),top=[],freshVariations=[],observations=[],scanToken=randomUUID();let count=0,available=0,soldOut=0,cached=false,observedAt=null;
   for await(const v of this.adapter.scan(p)) {
-   count++;cached=v.cached===true;observedAt=v.observedAt??null; if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
+   count++;cached=v.cached===true;observedAt=v.observedAt??null;if(!cached)observations.push(v); if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
    if(v.available!==true||v.stockStatus!=='IN_STOCK'){if(v.stockStatus==='OUT_OF_STOCK')soldOut++;continue;}available++;keepTop3(top,v);
    if(!cached)freshVariations.push(v);
    // Let other work run while processing products with many variations.
@@ -45,7 +45,9 @@ export class ScanWorker {
   duration=Date.now()-start;
   await tx.query(`UPDATE products SET name=$2,lowest_price=$3,lowest_variation=$4,top3=$5::jsonb,last_scan_at=to_timestamp($7::double precision/1000.0),last_scan_duration=$6,error_code=NULL,error_message=NULL,consecutive_errors=0,last_status=$8,priority=4,updated_at=now(),image_url=COALESCE($9,image_url),last_scan_token=CASE WHEN $10 THEN last_scan_token ELSE $11 END,status=CASE WHEN telegram_draft THEN 'PAUSED' ELSE status END WHERE id=$1`,[p.id,p.name,top[0]?.price??null,top[0]?.name??null,JSON.stringify(top),duration,observedAt??Date.now(),resultStatus,p.image_url||null,cached,scanToken]);
   if(!cached){
-  await tx.query('DELETE FROM alert_watch WHERE product_id=$1 AND scan_token IS DISTINCT FROM $2',[p.id,scanToken]);}
+  // End a sale episode only on fresh, conclusive price or availability data.
+  const ended=observations.filter(v=>['OUT_OF_STOCK','UNAVAILABLE'].includes(v.stockStatus)||(v.stockStatus==='IN_STOCK'&&!priceMatches(v.price,p.min_price,p.max_price))).map(v=>String(v.id));
+  await tx.query('DELETE FROM alert_watch WHERE product_id=$1 AND variation_key=ANY($2::text[]) AND scan_token IS DISTINCT FROM $3',[p.id,ended,scanToken]);}
   // Compact current snapshots: top three only. All variations were evaluated above.
   await tx.query('DELETE FROM variations WHERE product_id=$1 AND NOT (variation_key=ANY($2::text[]))',[p.id,top.map(v=>String(v.id))]);
   if(top.length)await tx.query(`INSERT INTO variations(product_id,variation_key,name,price,url)
