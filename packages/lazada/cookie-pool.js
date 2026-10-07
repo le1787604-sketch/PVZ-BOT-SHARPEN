@@ -11,6 +11,7 @@ export class CookiePool {
   const rows=(await this.db.query('SELECT * FROM lazada_cookies ORDER BY id')).rows;
   for(const row of rows)this.attach(row);
   if(!rows.length&&this.parent.cookie&&this.key){await this.add('Phiên chính',this.parent.cookie);if(this.parent.traffic.blocked)await this.record(this.entries[0],new AppError(this.parent.traffic.blocked,'Phiên đang cần xác minh.'));}
+  if(this.entries.length===1&&this.entries[0].state==='READY'&&this.parent.traffic.blocked)await this.record(this.entries[0],new AppError(this.parent.traffic.blocked,'Phiên đang cần xác minh.'));
  }
  attach(row){
   const session=new HttpSession(this.parent.cfg,decryptCookie(row.encrypted_cookie,this.key),this.parent.fetcher);
