@@ -7,9 +7,15 @@ import { scanWindow } from '../shared/scan-window.js';
 const money=n=>new Intl.NumberFormat('vi-VN').format(Number(n))+'đ';
 export const telegramBotKey=cfg=>createHash('sha256').update(cfg.telegramToken||'').digest('hex').slice(0,20);
 export function alertText(p) {
- if(p.kind==='reminder')return `🔥 GIÁ NGON VẪN CÒN!\n📦 ${String(p.name).slice(0,120)}\n💰 ${money(p.variation.price)} · ${String(p.variation.name).slice(0,100)}`;
+ if(p.kind==='reminder')return `🔥 GIÁ NGON VẪN CÒN!\n\n💰 ${money(p.variation.price)}\n🎨 ${String(p.variation.name).slice(0,180)}\n\n📦 ${String(p.name).slice(0,120)}`;
  const target=p.min==null?`≤ ${money(p.max)}`:p.max==null?`≥ ${money(p.min)}`:`${money(p.min)} → ${money(p.max)}`;
- return `🔥 GIÁ NGON!\n\n📦 ${p.name}\n${p.store?'🏪 '+p.store+'\n':''}\n✅ ${p.variation.name}: ${money(p.variation.price)}\n${p.variation.priceKind==='coupon'?'🏷 Giá có ưu đãi: '+(p.variation.offer||'Theo phiên Lazada hiện tại')+'\nGiá trước ưu đãi: '+money(p.variation.basePrice)+'\n':''}\n${p.top.map((v,i)=>['🥇','🥈','🥉'][i]+' '+v.name+' — '+money(v.price)).join('\n')}\n\n🎯 Giá mục tiêu: ${target}\n⏱ Phát hiện: ${new Date(p.detectedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}\n⚡ Đã quét: ${(p.elapsed/1000).toFixed(2)}s\nTop giá ghi nhận tại thời điểm phát hiện.`;
+ return `🔥 GIÁ NGON!\n\n💰 ${money(p.variation.price)}\n🎨 ${p.variation.name}\n\n📦 ${p.name}\n${p.store?'🏪 '+p.store+'\n':''}${p.variation.priceKind==='coupon'?'🏷 '+(p.variation.offer||'Giá có ưu đãi theo phiên hiện tại')+'\nGiá trước ưu đãi: '+money(p.variation.basePrice)+'\n':''}\n${p.top.map((v,i)=>['🥇','🥈','🥉'][i]+' '+v.name+' — '+money(v.price)).join('\n')}\n\n🎯 Giá mục tiêu: ${target}\n⏱ Phát hiện: ${new Date(p.detectedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}\n⚡ Đã quét: ${(p.elapsed/1000).toFixed(2)}s`;
+}
+// Telegram entity offsets use UTF-16, as do JavaScript string offsets.
+export function alertEntities(text){
+ const entities=[];let offset=0;
+ for(const line of text.split('\n')){if(offset===0||line.startsWith('💰 ')||line.startsWith('🎨 '))entities.push({type:'bold',offset,length:line.length});offset+=line.length+1;}
+ return entities.filter(e=>e.length>0&&e.offset+e.length<=text.length);
 }
 export class TelegramService {
  constructor(cfg,fetcher=fetch) {this.cfg=cfg;this.fetcher=fetcher;this.lastSend=0;}
@@ -40,7 +46,7 @@ export class TelegramService {
   if(!await valid())return null;
   const link='\n\n🔗 '+(payload.affiliateUrl||payload.variation.url);
   const text=alertText(payload).slice(0,Math.max(0,3900-link.length))+link;
-  const response=await this.fetcher(`https://api.telegram.org/bot${this.cfg.telegramToken}/sendMessage`,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:chatId,text,link_preview_options:{is_disabled:true}})});
+  const response=await this.fetcher(`https://api.telegram.org/bot${this.cfg.telegramToken}/sendMessage`,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:chatId,text,entities:alertEntities(text),link_preview_options:{is_disabled:true}})});
   const data=await response.json(); if(!data.ok){const e=new Error(`Telegram: ${data.description||response.status}`);e.retryMs=(data.parameters?.retry_after||30)*1000; e.permanent=[400,401,403].includes(response.status);throw e;}
   return data.result.message_id;
  }
