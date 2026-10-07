@@ -3,7 +3,8 @@ import { HttpSession, encryptCookie, decryptCookie } from './index.js';
 import { AppError } from '../shared/index.js';
 
 // Each session keeps its own cookies. All sessions share the same request gate,
-// including its cooldown and verification stop; adding accounts cannot reset it.
+// including its budget and cooldown. A challenge disables only its own session;
+// the request gate stops globally when no enabled session remains usable.
 export class CookiePool {
  constructor(db,parent,key){this.db=db;this.parent=parent;this.key=key;this.entries=[];this.cursor=0;}
  async load(){
@@ -16,7 +17,12 @@ export class CookiePool {
  attach(row){
   const session=new HttpSession(this.parent.cfg,decryptCookie(row.encrypted_cookie,this.key),this.parent.fetcher);
   session.agent.close().catch(()=>{});session.agent=this.parent.agent;session.traffic=this.parent.traffic;
-  this.entries.push({...row,session,scans:0,lastWrite:0});
+  const entry={...row,session,scans:0,lastWrite:0};
+  session.sessionPolicy={
+   assertReady:()=>{if(!entry.enabled||!['READY','OK'].includes(entry.state))throw new AppError('SESSION_UNAVAILABLE','Phiên này đang tạm dừng. Lượt sau sẽ dùng phiên còn hợp lệ.');},
+   onChallenge:async error=>{await this.record(entry,error);return this.readyEntries().length>0;}
+  };
+  this.entries.push(entry);
  }
  publicList(){return this.entries.map(e=>({id:e.id,label:e.label,enabled:e.enabled,state:e.state,verification_confirmed:e.verification_confirmed,last_success_at:e.last_success_at,scans:e.scans}));}
  async add(label,cookie){
@@ -41,9 +47,10 @@ export class CookiePool {
   const e=this.entries.find(x=>String(x.id)===String(id));if(!e)throw new AppError('NOT_FOUND','Không tìm thấy cookie.',404);
   await this.db.query('UPDATE lazada_cookies SET enabled=$1 WHERE id=$2',[enabled,e.id]);e.enabled=enabled;
  }
+ readyEntries(){return this.entries.filter(e=>e.enabled&&['READY','OK'].includes(e.state));}
  choose(){
   if(!this.entries.length)return {session:this.parent};
-  const ready=this.entries.filter(e=>e.enabled&&['READY','OK'].includes(e.state));
+  const ready=this.readyEntries();
   if(!ready.length){const verifying=this.entries.some(e=>e.enabled&&e.state==='VERIFY_REQUIRED');throw new AppError(verifying?'BLOCKED':'AUTH_ERROR',verifying?'Phiên đang tạm dừng vì Lazada yêu cầu xác minh. Cập nhật cookie sau xác minh.':'Không có cookie sẵn sàng. Cập nhật phiên đã xác minh hoặc bật một phiên hợp lệ.');}
   return ready[this.cursor++%ready.length];
  }
@@ -51,7 +58,9 @@ export class CookiePool {
   if(!entry.id)return;
   if(error){
    if(!error.upstreamResponse||!['BLOCKED','AUTH_ERROR'].includes(error.code))return;
-   entry.state=error.code==='BLOCKED'?'VERIFY_REQUIRED':'EXPIRED';
+   const state=error.code==='BLOCKED'?'VERIFY_REQUIRED':'EXPIRED';
+   if(entry.state===state&&entry.verification_confirmed)return;
+   entry.state=state;
    entry.verification_confirmed=true;await this.db.query('UPDATE lazada_cookies SET state=$1,verification_confirmed=true WHERE id=$2',[entry.state,entry.id]);return;
   }
   entry.scans++;entry.last_success_at=new Date().toISOString();

@@ -22,12 +22,12 @@ export class LazadaTraffic {
  async beginProbe(){if(!this.canProbe())return false;this.circuit='HALF_OPEN';this.probeAttempts++;try{await this.persist();return true;}catch(error){this.circuit='OPEN';this.probeAttempts--;throw error;}}
  async finishProbe(ok){if(ok){await this.resume();return;}this.circuit='OPEN';this.probeAt=0;await this.block(this.blocked||'BLOCKED');}
  async resume(){this.blocked=null;this.circuit='CLOSED';this.probeAt=0;this.probeAttempts=0;this.probeActive=false;this.verifyRequired=false;this.failures=0;this.cooldownUntil=0;this.nextStart=Math.max(this.nextStart,Date.now()+this.requestGap());await this.persist();}
- async run(meta,fn){
+ async run(meta,fn,sessionPolicy=null){
   const probe=meta.probe===true;this.assertOpen(probe);if(this.waiting>=100)throw new AppError('TRANSIENT','Hàng đợi lấy giá đang đầy, hãy chờ lượt sau.',503);
   const previous=this.tail;let release;this.tail=new Promise(resolve=>{release=resolve;});this.waiting++;
   let event;
   try{
-   await previous;await this.waitTurn(probe);this.waiting--;this.active=1;if(probe)this.probeActive=true;
+   await previous;await this.waitTurn(probe);sessionPolicy?.assertReady();this.waiting--;this.active=1;if(probe)this.probeActive=true;
    const now=Date.now();this.nextStart=now+this.requestGap();this.starts=this.starts.filter(t=>now-t<60000);this.starts.push(now);
    event={sequence:++this.sequence,at:new Date(now).toISOString(),...meta,status:null,bytes:0,outcome:'SUCCESS',latencyMs:0};
    try{const result=await fn(event);this.failures=0;return result;}
@@ -35,7 +35,10 @@ export class LazadaTraffic {
     // Only failures after an actual upstream response belong to this cookie.
     error.upstreamResponse=event.status!==null;
     event.outcome=error.code||'NETWORK_ERROR';
-    if(['AUTH_ERROR','BLOCKED'].includes(error.code))await this.block(error.code);
+    if(['AUTH_ERROR','BLOCKED'].includes(error.code)){
+     const anotherReady=sessionPolicy?await sessionPolicy.onChallenge(error):false;
+     if(anotherReady)error.sessionLimited=true;else await this.block(error.code);
+    }
     else if(error.code==='TRANSIENT'||['TimeoutError','AbortError'].includes(error.name)||error instanceof TypeError){
      this.failures++;const backoff=Math.min(this.cfg.lazadaBackoffMax??300000,(this.cfg.lazadaBackoffBase??5000)*2**Math.min(this.failures-1,10));
      this.cooldownUntil=Math.max(this.cooldownUntil,Date.now()+backoff,Number(error.retryAt)||0);await this.persist();

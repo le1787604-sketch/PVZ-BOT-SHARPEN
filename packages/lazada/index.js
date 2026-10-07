@@ -85,6 +85,7 @@ export class HttpSession {
   return Buffer.concat(chunks,size).toString('utf8');
  }
  metadata(url,kind){const target=new URL(url),identity=target.pathname.match(/(?:-i|\/i)(\d+)(?:-s(\d+))?\.html$/);return {kind,itemId:identity?.[1]||null,skuId:identity?.[2]||null};}
+ runRequest(meta,fn){return this.traffic.run(meta,fn,this.sessionPolicy);}
  async resolveProductLink(value){
   let target=productLink(value);const visited=new Set();
   for(let hop=0;hop<6;hop++){
@@ -92,7 +93,7 @@ export class HttpSession {
     try{return lazadaUrl(target.href);}catch(error){if(error.code!=='INVALID_URL')throw error;}
    }
    if(visited.has(target.href))throw new AppError('INVALID_URL','Link chia sẻ chuyển hướng vòng lặp. Dùng link sản phẩm khác.');visited.add(target.href);
-   const result=await this.traffic.run(this.metadata(target.href,'LINK'),async event=>{
+   const result=await this.runRequest(this.metadata(target.href,'LINK'),async event=>{
     const revision=this.cookieRevision;
     const response=await this.fetcher(target.href,{dispatcher:this.agent,redirect:'manual',signal:AbortSignal.timeout(this.cfg.timeout),headers:{'user-agent':'Mozilla/5.0 (compatible; PriceHunter/1.0)','accept':'text/html,application/json',...(target.hostname==='www.lazada.vn'?{cookie:this.cookie}:{})}});
     event.status=response.status;if(target.hostname==='www.lazada.vn')this.acceptCookies(response,revision);
@@ -118,7 +119,7 @@ export class HttpSession {
   const target=new URL(url); if(target.protocol!=='https:'||target.hostname!=='www.lazada.vn'||target.port||target.username) throw new AppError('INVALID_URL','Địa chỉ yêu cầu không được phép.');
   for(let attempt=0;;attempt++) {
    try {
-    return await this.traffic.run({...this.metadata(url,probe?'PROBE':new URL(url).pathname.startsWith('/shop/')?'STORE':'PRODUCT'),probe},async event=>{
+    return await this.runRequest({...this.metadata(url,probe?'PROBE':new URL(url).pathname.startsWith('/shop/')?'STORE':'PRODUCT'),probe},async event=>{
      const revision=this.cookieRevision;
      const response=await this.fetcher(url,{dispatcher:this.agent,signal:AbortSignal.timeout(this.cfg.timeout),redirect:'manual',headers:{'user-agent':'Mozilla/5.0 (compatible; PriceHunter/1.0)','accept':'application/json,text/html','accept-language':'vi-VN,vi;q=0.9','cookie':this.cookie}});
      this.acceptCookies(response,revision);const text=await this.readResponse(response,event);
@@ -137,7 +138,7 @@ export class HttpSession {
   const target=new URL(productUrl);if(target.protocol!=='https:'||target.hostname!=='www.lazada.vn'||target.port||target.username)throw new AppError('INVALID_URL','Địa chỉ yêu cầu không được phép.');
   const ua='Mozilla/5.0 (compatible; PriceHunter/1.0)',appKey='24677475';
   for(let attempt=0;attempt<2;attempt++){
-   const fields=await this.traffic.run(this.metadata(productUrl,'PRICE'),async event=>{
+   const fields=await this.runRequest(this.metadata(productUrl,'PRICE'),async event=>{
    const jar=this.jar,revision=this.cookieRevision;
    const data=JSON.stringify({deviceType:'pc',path:target.href,uri:target.pathname.split('/').at(-1).replace(/\.html$/,''),headerParams:JSON.stringify({'user-agent':ua}),cookieParams:JSON.stringify(Object.fromEntries(jar)),requestParams:'{}'});
    const t=String(Date.now()),token=(jar.get('_m_h5_tk')||'').split('_')[0],sign=createHash('md5').update(`${token}&${t}&${appKey}&${data}`).digest('hex');
@@ -163,7 +164,7 @@ export class LazadaAdapter {
   const target=productLink(value);
   try{return lazadaUrl(target.href);}catch(error){if(error.code!=='INVALID_URL')throw error;}
   const cached=this.links.get(target.href);if(cached?.expires>Date.now())return cached.product;
-  const product=await this.session.resolveProductLink(target.href);
+  const product=await this.withSession(session=>session.resolveProductLink(target.href));
   if(this.links.size>=100)this.links.delete(this.links.keys().next().value);
   this.links.set(target.href,{product,expires:Date.now()+3600000});return product;
  }
@@ -180,8 +181,11 @@ export class LazadaAdapter {
   try{const result=await task;if(revision!==this.session.cookieRevision)throw new AppError('TRANSIENT','Phiên Lazada đã thay đổi. Lượt sau sẽ dùng phiên mới.',503);this.cache.set(key,result);return {...result,cached:false};}finally{this.snapshots.delete(key);}
  }
  async loadSnapshot(product) {
+  return this.withSession(session=>this.loadSessionSnapshot(product,session));
+ }
+ async withSession(fn) {
   const entry=this.cookiePool?.choose()??{session:this.session};
-  try{const result=await this.loadSessionSnapshot(product,entry.session);await this.cookiePool?.record(entry);return result;}
+  try{const result=await fn(entry.session);await this.cookiePool?.record(entry);return result;}
   catch(error){await this.cookiePool?.record(entry,error);throw error;}
  }
  async loadSessionSnapshot(product,session) {
@@ -216,7 +220,7 @@ export class LazadaAdapter {
  }
  async resolveStore(value) {
   const {url}=lazadaUrl(value,'store'); const cached=this.stores.get(url); if(cached&&cached.expires>Date.now())return cached.store;
-  const text=await this.session.get(url);
+  const text=await this.withSession(session=>session.get(url));
   const id=text.match(/"(?:sellerId|seller_id|shopId)"\s*:\s*"?(\d+)/)?.[1];
   const name=text.match(/"(?:sellerName|shopName|storeName)"\s*:\s*"((?:[^"\\]|\\.)+)"/)?.[1];
   if(!id||!name)throw new AppError('STORE_UNAVAILABLE','Không thể xác định cửa hàng. Vui lòng kiểm tra link hoặc cập nhật cookie.');
@@ -227,7 +231,7 @@ export class LazadaAdapter {
  }
  async discoveryPage(store,page) {
   const url=new URL(store.store_url); url.searchParams.set('q',store.keyword); url.searchParams.set('page',page); url.searchParams.set('ajax','true');
-  const text=await this.session.get(url.href); let data;try{data=JSON.parse(text);}catch{data=extractJson(text,'__moduleData__');}
+  const text=await this.withSession(session=>session.get(url.href)); let data;try{data=JSON.parse(text);}catch{data=extractJson(text,'__moduleData__');}
   const root=data?.mods??data?.data?.mods;
   const items=root?.listItems;
   if(!Array.isArray(items))throw new AppError('STORE_UNAVAILABLE','Lazada không trả kết quả tìm kiếm cửa hàng hợp lệ.');

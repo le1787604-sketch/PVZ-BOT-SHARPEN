@@ -53,3 +53,14 @@ Phép đo sau hai đợt đầu gặp BLOCKED sau 2 phút 22 giây, 70 request (
 - Ngân sách chỉ dùng chung trong một tiến trình. Hai bản trên máy và Render không tự chia sẻ ngân sách nếu chạy độc lập; chỉ dùng một bản khi đo.
 
 12/phút là lựa chọn giảm tải để đo, không phải giới hạn được Lazada công bố hay bảo đảm chống xác minh. Chưa có phép đo cho đợt này. Lượt đo tiếp theo phải ghi mốc trước request đầu tiên, tổng hợp mọi request kể từ đó và tách riêng thời gian người dùng chờ thao tác. Nếu có traffic trước mốc, ghi rõ để không so sánh sai.
+
+## Theo yêu cầu mới: dừng riêng từng phiên
+
+Thay thế quy tắc dừng chung ngay khi một cookie bị xác minh ở các đợt trước:
+
+- Phản hồi yêu cầu xác minh/hết hạn của một phiên đánh dấu VERIFY_REQUIRED/EXPIRED riêng cho phiên đó. Nếu còn phiên đang bật READY/OK, cổng gửi chung vẫn mở.
+- Kiểm tra trạng thái phiên ngay trước khi gửi để hủy yêu cầu đã xếp hàng thuộc phiên vừa bị chặn. Không gửi tiếp bằng phiên đó cho tới khi người dùng cập nhật.
+- Lượt sản phẩm bị lỗi giữ giá cũ và không xác nhận cảnh báo mới; được xếp lại sau 30 giây, chọn một phiên hợp lệ ở lượt sau. Không thử lại bằng cookie khác trong cùng lần lấy dữ liệu.
+- Cả lấy giá, giải link chia sẻ và tìm cửa hàng đều chọn phiên hợp lệ. Mọi phiên giữ chung 12 request/phút, khoảng cách 5 giây và cooldown lỗi 429/giới hạn truy cập.
+- Không còn phiên dùng được thì dừng chung, cần người dùng xử lý. Không tự giải xác minh hay tự probe.
+- Số liệu hai-cookie trước thay đổi kết thúc ở lần chặn đầu tiên; không dùng để đánh giá chính sách mới này.
