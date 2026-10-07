@@ -84,3 +84,4 @@ CREATE TABLE IF NOT EXISTS lazada_cookies (
  fingerprint text UNIQUE NOT NULL,enabled boolean NOT NULL DEFAULT true,
  state text NOT NULL DEFAULT 'READY',last_success_at timestamptz,created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE lazada_cookies ADD COLUMN IF NOT EXISTS verification_confirmed boolean NOT NULL DEFAULT false;

@@ -22,6 +22,8 @@ export class LazadaTraffic {
    event={sequence:++this.sequence,at:new Date(now).toISOString(),...meta,status:null,bytes:0,outcome:'SUCCESS',latencyMs:0};
    try{const result=await fn(event);this.failures=0;return result;}
    catch(error){
+    // Only failures after an actual upstream response belong to this cookie.
+    error.upstreamResponse=event.status!==null;
     event.outcome=error.code||'NETWORK_ERROR';
     if(['AUTH_ERROR','BLOCKED'].includes(error.code))await this.block(error.code);
     else if(error.code==='TRANSIENT'||['TimeoutError','AbortError'].includes(error.name)||error instanceof TypeError){

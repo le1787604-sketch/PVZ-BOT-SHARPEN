@@ -18,7 +18,7 @@ export class CookiePool {
   session.agent.close().catch(()=>{});session.agent=this.parent.agent;session.traffic=this.parent.traffic;
   this.entries.push({...row,session,scans:0,lastWrite:0});
  }
- publicList(){return this.entries.map(e=>({id:e.id,label:e.label,enabled:e.enabled,state:e.state,last_success_at:e.last_success_at,scans:e.scans}));}
+ publicList(){return this.entries.map(e=>({id:e.id,label:e.label,enabled:e.enabled,state:e.state,verification_confirmed:e.verification_confirmed,last_success_at:e.last_success_at,scans:e.scans}));}
  async add(label,cookie){
   if(this.entries.length>=5)throw new AppError('COOKIE_LIMIT','Tối đa 5 cookie.');
   const fingerprint=createHash('sha256').update(cookie).digest('hex');
@@ -34,8 +34,8 @@ export class CookiePool {
   const e=this.entries.find(x=>String(x.id)===String(id));if(!e)throw new AppError('NOT_FOUND','Không tìm thấy cookie.',404);
   const fingerprint=createHash('sha256').update(cookie).digest('hex');
   if(this.entries.some(x=>x!==e&&x.fingerprint===fingerprint))throw new AppError('DUPLICATE_COOKIE','Cookie này đã có ở một phiên khác.');
-  await this.db.query("UPDATE lazada_cookies SET encrypted_cookie=$1,fingerprint=$2,state='READY',enabled=true,last_success_at=NULL WHERE id=$3",[encryptCookie(cookie,this.key),fingerprint,e.id]);
-  Object.assign(e,{fingerprint,state:'READY',enabled:true,last_success_at:null});e.session.cookie=cookie;
+  await this.db.query("UPDATE lazada_cookies SET encrypted_cookie=$1,fingerprint=$2,state='READY',verification_confirmed=false,enabled=true,last_success_at=NULL WHERE id=$3",[encryptCookie(cookie,this.key),fingerprint,e.id]);
+  Object.assign(e,{fingerprint,state:'READY',verification_confirmed:false,enabled:true,last_success_at:null});e.session.cookie=cookie;
  }
  async setEnabled(id,enabled){
   const e=this.entries.find(x=>String(x.id)===String(id));if(!e)throw new AppError('NOT_FOUND','Không tìm thấy cookie.',404);
@@ -50,12 +50,12 @@ export class CookiePool {
  async record(entry,error){
   if(!entry.id)return;
   if(error){
-   if(!['BLOCKED','AUTH_ERROR'].includes(error.code))return;
+   if(!error.upstreamResponse||!['BLOCKED','AUTH_ERROR'].includes(error.code))return;
    entry.state=error.code==='BLOCKED'?'VERIFY_REQUIRED':'EXPIRED';
-   await this.db.query('UPDATE lazada_cookies SET state=$1 WHERE id=$2',[entry.state,entry.id]);return;
+   entry.verification_confirmed=true;await this.db.query('UPDATE lazada_cookies SET state=$1,verification_confirmed=true WHERE id=$2',[entry.state,entry.id]);return;
   }
   entry.scans++;entry.last_success_at=new Date().toISOString();
-  const changed=entry.state!=='OK';entry.state='OK';
-  if(changed||Date.now()-entry.lastWrite>60000){entry.lastWrite=Date.now();await this.db.query("UPDATE lazada_cookies SET state='OK',last_success_at=$1 WHERE id=$2",[entry.last_success_at,entry.id]);}
+  const changed=entry.state!=='OK';entry.state='OK';entry.verification_confirmed=false;
+  if(changed||Date.now()-entry.lastWrite>60000){entry.lastWrite=Date.now();await this.db.query("UPDATE lazada_cookies SET state='OK',verification_confirmed=false,last_success_at=$1 WHERE id=$2",[entry.last_success_at,entry.id]);}
  }
 }
