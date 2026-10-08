@@ -32,7 +32,7 @@ export class ScriptLazadaAdapter extends LazadaAdapter {
    const state={slot,productId:product.id,waiting:false,hadManualWait:false};this.children.set(child,state);
    try{
     const result=await new Promise((resolve,reject)=>{
-     let stdout='',finished=false;
+     let stdout='',stderr='',finished=false;
      const finish=(error,value)=>{if(finished)return;finished=true;clearTimeout(timer);error?reject(error):resolve(value);};
      const cancel=()=>{if(child.connected)child.send({type:'stop'});else child.kill();};
      let timer=setTimeout(()=>{cancel();finish(new AppError('TRANSIENT','Script đọc trang quá lâu.',503));},90000);
@@ -42,14 +42,19 @@ export class ScriptLazadaAdapter extends LazadaAdapter {
       clearTimeout(timer);if(!state.waiting)timer=setTimeout(()=>{cancel();finish(new AppError('TRANSIENT','Script không hoàn tất sau xác minh.',503));},45000);
      });
      child.stdout.on('data',chunk=>{stdout+=chunk.toString();if(Buffer.byteLength(stdout)>session.cfg.maxBytes){cancel();finish(new AppError('SCRIPT_OUTPUT','Đầu ra script vượt giới hạn.'));}});
-     // Child console warnings are deliberately not forwarded: JSON remains the data channel.
-     child.stderr.resume();
+     // Inspect bounded diagnostics locally; never publish raw stderr or environment values.
+     child.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-16000);});
      child.once('error',()=>finish(new AppError('SCRIPT_START','Không khởi động được script đọc giá.')));
      child.once('close',code=>{
       try{const lines=stdout.trim().split(/\r?\n/);if(lines.length!==1)throw new Error();const value=JSON.parse(lines[0]);
        if(code!==0||value.ok!==true){finish(new AppError(['BLOCKED','AUTH_ERROR','TRANSIENT','STOCK_UNCONFIRMED','INCOMPLETE_VARIATIONS','BROWSER_CLOSED'].includes(value.code)?value.code:'SCRIPT_FAILED',String(value.message||'Script không lấy được dữ liệu.').slice(0,250)));return;}
        finish(null,value);
-      }catch{finish(new AppError('SCRIPT_OUTPUT','Script không trả một dòng JSON hợp lệ.'));}
+      }catch{
+       const error=/SyntaxError:/.test(stderr)?new AppError('SCRIPT_SYNTAX','File check-lazada.js có lỗi cú pháp; script dừng trước khi trả JSON.')
+        :/ERR_MODULE_NOT_FOUND|Cannot find package|Cannot find module/.test(stderr)?new AppError('SCRIPT_DEPENDENCY','Script thiếu thư viện hoặc file import. Cần cài lại dependency.')
+        :new AppError('SCRIPT_OUTPUT',`Script không trả một dòng JSON hợp lệ (mã thoát ${code??'không xác định'}).`);
+       finish(error);
+      }
      });
     });
     const snapshot=result.snapshot;
