@@ -21,3 +21,7 @@ CookiePool, encryption, trạng thái, API quản lý Sessions và cơ chế d�
 Có tối đa 2 tiến trình script/Chrome song song, dùng chung ngân sách khởi động 12 lượt/phút và cách nhau ít nhất 5 giây. Scheduler không nhận lượt mới khi child báo chờ xác minh. Sau khi bạn giải thủ công, script tự kiểm tra lại DOM trước khi trả dữ liệu. Các lượt chờ người dùng bị loại khỏi mẫu hiệu năng. Sau ít nhất 5 mẫu, p95 thời gian đọc trang trên 45 giây giảm xuống 1 worker; khi cửa sổ 10 mẫu cải thiện thì trở lại 2, đồng thời vẫn có giới hạn RAM/CPU của Node. Dashboard chỉ hiển thị RAM Node, chưa gồm Chrome.
 
 Cách chạy mỗi lượt hiện khởi động rồi đóng Chrome, nên có chi phí khởi động. Chưa bảo đảm 20 giây với 6 hay nhiều sản phẩm. Bộ đếm BROWSER_NAV chỉ đếm lượt script, không đếm các tài nguyên tự tải của trình duyệt. Chế độ này không dùng HTTP để giải link rút gọn hoặc tìm sản phẩm cửa hàng.
+
+## Sửa lỗi thời hạn lượt quét
+
+Chu kỳ sản phẩm (hiện 20 giây) chỉ điều khiển lịch đến hạn. Scheduler không còn hủy script khi đạt 20 giây hoặc trừ thời gian chờ ngân sách vào thời hạn script. `BROWSER_SCAN_TIMEOUT_MS` mặc định 90000 là giới hạn độc lập cho tiến trình bị treo, tính từ lúc khởi động child. Bản này vẫn khởi động/đóng Chrome mỗi lượt; chưa triển khai browser worker tồn tại lâu dài. Lượt tải chậm có thể hoàn tất sau 20 giây; hàng đợi không chạy chồng cùng sản phẩm và bỏ các mốc đã lỡ. Không bảo đảm nhận giá mới mỗi 20 giây.

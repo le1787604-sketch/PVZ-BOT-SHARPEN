@@ -26,7 +26,7 @@ export class ScanWorker {
   const write=fn=>lease?lease.run(fn):this.db.transaction?this.db.transaction(fn):fn(this.db);
   const p=await this.db.product(id);if(!p||p.status!=='ACTIVE')return;
   const start=Date.now(),top=[],freshVariations=[],observations=[],scanToken=randomUUID();let count=0,available=0,soldOut=0,cached=false,observedAt=null;
-  for await(const v of this.adapter.scan({...p,deadlineAt:start+p.scan_interval*1000})) {
+  for await(const v of this.adapter.scan(p)) {
    count++;cached=v.cached===true;observedAt=v.observedAt??null;if(!cached)observations.push(v); if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
    if(v.available!==true||v.stockStatus!=='IN_STOCK'){if(v.stockStatus==='OUT_OF_STOCK')soldOut++;continue;}available++;keepTop3(top,v);
    if(!cached)freshVariations.push(v);
