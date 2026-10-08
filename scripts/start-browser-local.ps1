@@ -11,7 +11,10 @@ Set-Content -LiteralPath $hunterBrowserEnv -Value $hunterConfig -Encoding utf8
 $hunterListener = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($hunterListener) {
  $hunterProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($hunterListener.OwningProcess)"
- if ($hunterProcess.Name -eq 'node.exe' -and $hunterProcess.CommandLine -match 'apps/api/server\.js') { Stop-Process -Id $hunterProcess.ProcessId }
+ if ($hunterProcess.Name -eq 'node.exe' -and $hunterProcess.CommandLine -match 'apps/api/server\.js') {
+  & taskkill.exe /PID $hunterProcess.ProcessId /T /F | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Could not stop the application process tree.' }
+ }
  else { throw 'Port 3000 belongs to another application.' }
 }
 Start-Process -FilePath (Join-Path $env:ProgramFiles 'nodejs/node.exe') -ArgumentList @(('--env-file="'+$hunterBrowserEnv+'"'),'apps/api/server.js') -WorkingDirectory $hunterWorkspace -WindowStyle Hidden -RedirectStandardOutput (Join-Path $hunterRuntime 'app.log') -RedirectStandardError (Join-Path $hunterRuntime 'app-error.log') | Out-Null
