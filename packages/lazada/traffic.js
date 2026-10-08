@@ -22,14 +22,16 @@ export class LazadaTraffic {
  async beginProbe(){if(!this.canProbe())return false;this.circuit='HALF_OPEN';this.probeAttempts++;try{await this.persist();return true;}catch(error){this.circuit='OPEN';this.probeAttempts--;throw error;}}
  async finishProbe(ok){if(ok){await this.resume();return;}this.circuit='OPEN';this.probeAt=0;await this.block(this.blocked||'BLOCKED');}
  async resume(){this.blocked=null;this.circuit='CLOSED';this.probeAt=0;this.probeAttempts=0;this.probeActive=false;this.verifyRequired=false;this.failures=0;this.cooldownUntil=0;this.nextStart=Math.max(this.nextStart,Date.now()+this.requestGap());await this.persist();}
- async run(meta,fn,sessionPolicy=null){
+ async run(meta,fn,sessionPolicy=null,overlap=false){
   const probe=meta.probe===true;this.assertOpen(probe);if(this.waiting>=100)throw new AppError('TRANSIENT','Hàng đợi lấy giá đang đầy, hãy chờ lượt sau.',503);
-  const previous=this.tail;let release;this.tail=new Promise(resolve=>{release=resolve;});this.waiting++;
+  const previous=this.tail;let release;this.tail=new Promise(resolve=>{release=resolve;});this.waiting++;let released=false;const releaseOnce=()=>{if(!released){released=true;release();}};
   let event;
   try{
-   await previous;await this.waitTurn(probe);sessionPolicy?.assertReady();this.waiting--;this.active=1;if(probe)this.probeActive=true;
+   await previous;await this.waitTurn(probe);sessionPolicy?.assertReady();this.waiting--;this.active++;if(probe)this.probeActive=true;
    const now=Date.now();this.nextStart=now+this.requestGap();this.starts=this.starts.filter(t=>now-t<60000);this.starts.push(now);
    event={sequence:++this.sequence,at:new Date(now).toISOString(),...meta,status:null,bytes:0,outcome:'SUCCESS',latencyMs:0};
+   // Browser scripts may read pages concurrently, but their starts share this budget.
+   if(overlap&&!probe)releaseOnce();
    try{const result=await fn(event);this.failures=0;return result;}
    catch(error){
     // Only failures after an actual upstream response belong to this cookie.
@@ -48,7 +50,7 @@ export class LazadaTraffic {
     event.latencyMs=Date.now()-now;delete event.probe;this.record(event);this.recent.unshift(event);this.recent.length=Math.min(this.recent.length,30);
     if(this.onEvent)try{await this.onEvent(event);this.loggingError=false;}catch{this.loggingError=true;}
    }
-  }finally{if(!event)this.waiting--;this.active=0;if(probe)this.probeActive=false;release();}
+  }finally{if(!event)this.waiting--;else this.active--;if(probe)this.probeActive=false;releaseOnce();}
  }
  record(e){this.metrics.total++;if(['SUCCESS','REDIRECT'].includes(e.outcome))this.metrics.success++;if(e.outcome==='BLOCKED')this.metrics.challenges++;if(e.outcome==='AUTH_ERROR')this.metrics.authErrors++;if(e.status===429)this.metrics.http429++;if(e.status>=500)this.metrics.http5xx++;if(e.outcome==='NETWORK_ERROR')this.metrics.networkErrors++;this.window.push(e);this.window=this.window.filter(v=>Date.now()-Date.parse(v.at)<300000).slice(-1000);}
  status(){const now=Date.now(),window=this.window.filter(e=>now-Date.parse(e.at)<300000),latencies=window.map(e=>e.latencyMs).sort((a,b)=>a-b),failed=window.filter(e=>!['SUCCESS','REDIRECT','TOKEN_REFRESH'].includes(e.outcome)).length;return {active:this.active,waiting:this.waiting,requestsLastMinute:this.starts.filter(t=>now-t<60000).length,gapMs:this.requestGap(),maxRequestsPerMinute:this.requestLimit(),rateLimitUntil:this.budgetUntil(now)>now?this.budgetUntil(now):null,cooldownUntil:this.cooldownUntil>now?this.cooldownUntil:null,blocked:this.blocked,circuitState:this.circuit,probeAt:this.blocked&&!this.verifyRequired?this.probeAt:null,probeAttempts:this.probeAttempts,verifyRequired:this.verifyRequired,loggingError:this.loggingError,recent:this.recent,metrics:{...this.metrics,windowRequests:window.length,avgLatencyMs:latencies.reduce((a,b)=>a+b,0)/Math.max(1,latencies.length),p95LatencyMs:latencies[Math.max(0,Math.ceil(latencies.length*.95)-1)]||0,errorRate:failed/Math.max(1,window.length),challengeRate:window.filter(e=>e.outcome==='BLOCKED').length/Math.max(1,window.length),utilization:Math.min(1,latencies.reduce((a,b)=>a+b,0)/300000)}};}

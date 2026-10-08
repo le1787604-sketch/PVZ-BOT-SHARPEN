@@ -6,6 +6,8 @@ import { Database } from '../../packages/database/index.js';
 import { DurableQueue } from '../../packages/queue/index.js';
 import { HttpSession,LazadaAdapter,decryptCookie,encryptCookie } from '../../packages/lazada/index.js';
 import { CookiePool } from '../../packages/lazada/cookie-pool.js';
+import { BrowserLazadaAdapter } from '../../packages/lazada/browser.js';
+import { ScriptLazadaAdapter } from '../../packages/lazada/script-adapter.js';
 import { TelegramService,AlertService } from '../../packages/telegram/index.js';
 import { TelegramMenu } from '../../packages/telegram/menu.js';
 import { ResourceGuard,ScanWorker,ScanScheduler,StoreDiscoveryService } from '../../packages/scanner/index.js';
@@ -47,7 +49,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
   const [dashboard,health,telegram]=await Promise.all([db.dashboard(),db.one(`SELECT (SELECT created_at FROM scan_history WHERE status='SUCCESS' ORDER BY created_at DESC LIMIT 1) AS last_scan_success,(SELECT status FROM scan_history ORDER BY created_at DESC LIMIT 1) AS latest_scan_status,(SELECT created_at FROM scan_history ORDER BY created_at DESC LIMIT 1) AS latest_scan_at,(SELECT min(next_scan_at) FROM products WHERE status='ACTIVE') AS next_scan_at,(SELECT sent_at FROM alerts WHERE status='SENT' ORDER BY sent_at DESC LIMIT 1) AS last_telegram_sent,(SELECT value FROM settings WHERE key='telegram_last_test') AS last_telegram_test`),checkTelegramHealth()]);
   const traffic=adapter.session.traffic?.status(),state=scheduler.status();
   const healthState=traffic?.verifyRequired||traffic?.blocked==='AUTH_ERROR'?'VERIFY_REQUIRED':traffic?.blocked?'CHALLENGED':state.error||state.pressure||traffic?.loggingError||traffic?.metrics.errorRate>.2||alerts.error?'DEGRADED':'HEALTHY';
-  res.json({...state,...dashboard,serverTime:Date.now(),health,healthState,lazadaTraffic:traffic,productCache:adapter.cache?.status(),scanOptimization:adapter.optimization,telegramHealth:telegram,telegramMenu:menu?.status(),telegramConfigured:Boolean(cfg.telegramToken&&cfg.chatId),telegramError:alerts.error,cookieConfigured:Boolean(adapter.session.cookie)});
+  res.json({...state,...dashboard,browser:adapter.status?.(),scanEngine:cfg.scanEngine,serverTime:Date.now(),health,healthState,lazadaTraffic:traffic,productCache:adapter.cache?.status(),scanOptimization:adapter.optimization,telegramHealth:telegram,telegramMenu:menu?.status(),telegramConfigured:Boolean(cfg.telegramToken&&cfg.chatId),telegramError:alerts.error,cookieConfigured:Boolean(adapter.session.cookie)});
  });
  app.get('/api/lazada/requests',async(req,res)=>res.json((await db.query('SELECT created_at,kind,item_id,sku_id,http_status,response_bytes,latency_ms,outcome FROM lazada_requests ORDER BY id DESC LIMIT 30')).rows));
  app.get('/api/products',async(req,res)=>{
@@ -151,7 +153,7 @@ export function createApp({db,cfg,scheduler,adapter,alerts,menu=null,ready=()=>t
    await db.query("INSERT INTO settings(key,value) VALUES('lazada_cookie',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[encrypted]);adapter.session.cookie=req.body.cookie;adapter.stores.clear();adapter.cache.clear();await scheduler.resumeState();
   });res.json({ok:true});
  });
- app.post('/api/resume',async(req,res)=>{await scheduler.resume();res.json({ok:true});});
+ app.post('/api/resume',async(req,res)=>{await adapter.confirmManualVerification?.();await scheduler.resume();res.json({ok:true});});
  app.use(express.static(webRoot,{index:'index.html'}));
  app.use((error,req,res,next)=>{
   if(error.name==='ZodError')return res.status(422).json({error:error.issues.map(i=>i.message).join(' ')});
@@ -164,8 +166,8 @@ function validId(value){if(!/^\d+$/.test(String(value))||Number(value)<1)throw n
 export async function main(){
  const cfg=config();let initialized=false,closing=false,menuTask=null;
  const db=Database.open(cfg),queue=new DurableQueue(db),session=new HttpSession(cfg,decryptCookie(process.env.LAZADA_COOKIE_ENCRYPTED,process.env.ENCRYPTION_KEY));
- const adapter=new LazadaAdapter(session),alerts=new AlertService(db,new TelegramService(cfg));
- const cookiePool=new CookiePool(db,session,process.env.ENCRYPTION_KEY);adapter.cookiePool=cookiePool;
+ const adapter=cfg.scanEngine==='browser-script'?new ScriptLazadaAdapter(session):cfg.scanEngine==='browser'?new BrowserLazadaAdapter(session):new LazadaAdapter(session),alerts=new AlertService(db,new TelegramService(cfg));
+ const cookiePool=new CookiePool(db,session,process.env.ENCRYPTION_KEY);if(cfg.scanEngine!=='browser')adapter.cookiePool=cookiePool;
  const menu=new TelegramMenu(db,alerts.telegram,adapter);
  const worker=new ScanWorker(db,adapter,alerts,cfg),discovery=new StoreDiscoveryService(db,queue,adapter),scheduler=new ScanScheduler(db,queue,worker,discovery,cfg);
  const app=createApp({db,cfg,scheduler,adapter,alerts,menu,ready:()=>initialized});
@@ -204,7 +206,7 @@ export async function main(){
    await session.traffic.persist();
    const stored=await db.one("SELECT value FROM settings WHERE key='lazada_cookie'");if(stored)session.cookie=decryptCookie(stored.value,process.env.ENCRYPTION_KEY);await cookiePool.load();const telegram=await db.one("SELECT value FROM settings WHERE key='telegram_config'");if(telegram){const saved=JSON.parse(decryptCookie(telegram.value,process.env.ENCRYPTION_KEY));cfg.telegramToken=saved.token;cfg.chatId=saved.chatId;}await queue.recover();initialized=true;scheduler.run();alerts.run();menuTask=menu.run().catch(()=>console.error('Telegram menu stopped.'));}catch(e){console.error('Initialization failed:',e.code||e.name);await new Promise(r=>setTimeout(r,5000));}}};initialize();
  }
- const stop=async()=>{if(closing)return;closing=true;initialized=false;session.traffic.close();alerts.stop();await menu.stop();await menuTask;await scheduler.stop();while(alerts.active)await new Promise(r=>setTimeout(r,100));await session.close();await db.close();server.close();};
+ const stop=async()=>{if(closing)return;closing=true;initialized=false;session.traffic.close();alerts.stop();await menu.stop();await menuTask;await adapter.close?.();await scheduler.stop();while(alerts.active)await new Promise(r=>setTimeout(r,100));await session.close();await db.close();server.close();};
  process.once('SIGTERM',stop);process.once('SIGINT',stop);
  return {server,stop};
 }

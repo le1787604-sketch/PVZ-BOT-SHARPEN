@@ -40,7 +40,9 @@ export function keepTop3(top, variation) { top.push(variation); top.sort((a,b) =
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export function config(env = process.env) {
   const number = (key, fallback, min, max) => { const n = Number(env[key] ?? fallback); if (!Number.isFinite(n) || n < min || n > max) throw new Error(`Invalid ${key}`); return Math.floor(n); };
+  if(!['http','browser','browser-script'].includes(env.SCAN_ENGINE||'http'))throw new Error('Invalid SCAN_ENGINE');
   return { databaseUrl: env.DATABASE_URL, dbSsl: env.DATABASE_SSL === 'true', adminToken: env.ADMIN_TOKEN,
+    scanEngine:env.SCAN_ENGINE||'http',browserExecutable:env.BROWSER_EXECUTABLE_PATH,browserProfile:env.BROWSER_PROFILE_DIR,
     maxWorkers: number('MAX_CONCURRENT_SCANS',2,1,2), timeout: number('REQUEST_TIMEOUT_MS',10000,100,60000), retries: number('MAX_RETRIES',2,0,2),
     maxBytes: number('MAX_RESPONSE_BYTES',2097152,1024,4194304), interval: number('DEFAULT_SCAN_INTERVAL_SECONDS',30,10,86400),
     lazadaGap: number('LAZADA_REQUEST_GAP_MS',5000,1000,60000), lazadaRequestsPerMinute: number('LAZADA_MAX_REQUESTS_PER_MINUTE',12,1,60), lazadaBackoffBase: number('LAZADA_BACKOFF_BASE_MS',5000,1000,60000), lazadaBackoffMax: number('LAZADA_BACKOFF_MAX_MS',300000,60000,3600000),

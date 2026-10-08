@@ -143,9 +143,10 @@ export class ScanScheduler {
    return;
   }
   await this.queue.schedule();
-  for(const slot of this.slots.slice(0,this.guard.limit)){
-   if(slot.state!=='IDLE')continue; if(this.tasks.size>=this.guard.limit)break;
-   const job=await this.queue.claim(!this.guard.pressure&&!window.active);if(!job)break;
+  const effectiveLimit=Math.min(this.guard.limit,this.worker.adapter.workerLimit?.(this.cfg.maxWorkers)??this.cfg.maxWorkers);
+  for(const slot of this.slots.slice(0,effectiveLimit)){
+   if(slot.state!=='IDLE')continue; if(this.tasks.size>=effectiveLimit)break;
+   const job=await this.queue.claim(!this.guard.pressure&&!window.active&&this.worker.adapter.engine!=='browser-script');if(!job)break;
    const task=this.execute(slot,job).catch(()=>{this.error='Lỗi lưu kết quả. Công việc sẽ được khôi phục từ cơ sở dữ liệu.';}).finally(()=>this.tasks.delete(task));this.tasks.add(task);
   }
  }
@@ -159,5 +160,5 @@ export class ScanScheduler {
   await this.db.transaction(async tx=>{await tx.query("UPDATE products SET status='ACTIVE',next_scan_at=now(),error_code=NULL,error_message=NULL WHERE status='BLOCKED'");await tx.query("UPDATE products SET last_scan_token=NULL WHERE status='ACTIVE'");await tx.query("DELETE FROM settings WHERE key='lazada_blocked'");await tx.query("UPDATE jobs SET available_at=now(),attempts=0 WHERE status='PENDING'");});this.blocked=null;
  }
  async stop(){this.running=false;await Promise.allSettled([...this.tasks]);this.guard.close();}
- status(){return {workers:this.slots,concurrency:this.guard.limit,memoryMb:Math.round((this.guard.rss||process.memoryUsage().rss)/1048576),lagMs:Math.round(this.guard.lagMs||0),pressure:this.guard.pressure,resourceState:this.guard.load||'NORMAL',queueMetrics:this.queueMetrics,scanWindow:scanWindow(),blocked:this.blocked,error:this.error};}
+ status(){return {workers:this.slots,concurrency:Math.min(this.guard.limit,this.worker.adapter.workerLimit?.(this.cfg.maxWorkers)??this.cfg.maxWorkers),memoryMb:Math.round((this.guard.rss||process.memoryUsage().rss)/1048576),lagMs:Math.round(this.guard.lagMs||0),pressure:this.guard.pressure,resourceState:this.guard.load||'NORMAL',queueMetrics:this.queueMetrics,scanWindow:scanWindow(),blocked:this.blocked,error:this.error};}
 }
