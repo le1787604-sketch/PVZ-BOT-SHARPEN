@@ -50,7 +50,7 @@ export class ScriptLazadaAdapter extends LazadaAdapter {
      child.once('error',()=>finish(new AppError('SCRIPT_START','Không khởi động được script đọc giá.')));
      child.once('close',code=>{
       try{const lines=stdout.trim().split(/\r?\n/);if(lines.length!==1)throw new Error();const value=JSON.parse(lines[0]);
-       if(code!==0||value.ok!==true){finish(new AppError(['BLOCKED','AUTH_ERROR','TRANSIENT','STOCK_UNCONFIRMED','INCOMPLETE_VARIATIONS','BROWSER_CLOSED'].includes(value.code)?value.code:'SCRIPT_FAILED',String(value.message||'Script không lấy được dữ liệu.').slice(0,250)));return;}
+       if(code!==0||value.ok!==true){event.status=Number.isInteger(value.httpStatus)?value.httpStatus:null;finish(new AppError(['BLOCKED','AUTH_ERROR','TRANSIENT','STOCK_UNCONFIRMED','INCOMPLETE_VARIATIONS','BROWSER_CLOSED'].includes(value.code)?value.code:'SCRIPT_FAILED',String(value.message||'Script không lấy được dữ liệu.').slice(0,250)));return;}
        finish(null,value);
       }catch{
        const error=/SyntaxError:/.test(stderr)?new AppError('SCRIPT_SYNTAX','File check-lazada.js có lỗi cú pháp; script dừng trước khi trả JSON.')

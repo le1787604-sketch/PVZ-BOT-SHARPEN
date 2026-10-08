@@ -4,20 +4,11 @@ import {existsSync} from 'node:fs';
 import {productFields,variationsFrom,priceNumber,productImage} from '../packages/lazada/index.js';
 import {config,lazadaUrl,AppError,sleep} from '../packages/shared/index.js';
 const contextChanged=e=>/Execution context was destroyed|Cannot find context/i.test(e.message);
-const notify=state=>{if(process.send)process.send({type:'verification',state});};
 async function visible(page,selector){return page.evaluate(s=>{const e=document.querySelector(s);if(!e)return false;const r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.display!=='none'&&c.visibility!=='hidden'&&Boolean(e.textContent?.trim());},selector);}
 async function monitorAndPauseForVerification(page,priceSelector){
- let waiting=false;
- for(;;){
   if(page.isClosed())throw new AppError('BROWSER_CLOSED','Cửa sổ Chrome đã đóng.');
-  try{
    const f=await page.$('iframe[src*="recaptcha"]');const hasFrame=Boolean(f);await f?.dispose();
-   if(hasFrame&&!waiting){waiting=true;notify('waiting');console.error('[TẠM DỪNG] Hãy tự xác minh trong Chrome.');}
-   if(!waiting)return;
-   if(!hasFrame&&await visible(page,priceSelector)){notify('ready');console.error('[TIẾP TỤC] Kiểm tra lại giá và tồn kho.');return;}
-  }catch(e){if(!contextChanged(e))throw e;}
-  await sleep(3000);
- }
+   if(hasFrame)throw new AppError('BLOCKED','Lazada yêu cầu xác minh. Lượt quét đã dừng; cập nhật phiên sau khi tự xác minh.');
 }
 async function readDom(page,target,selector){
  if(!await visible(page,selector))throw new AppError('INCOMPLETE_VARIATIONS','Phần giá chưa hiển thị.');
@@ -31,7 +22,7 @@ async function readDom(page,target,selector){
  const name=String(fields.product?.title??fields.product?.name??'Sản phẩm kiểm tra').slice(0,250),imageUrl=productImage(fields,html);
  return values.map(v=>({...v,productName:name,imageUrl}));
 }
-let browser;let stopping=false;
+let browser;let httpStatus=null;let stopping=false;
 const stop=async()=>{if(stopping)return;stopping=true;await browser?.close().catch(()=>{});process.exit(2);};
 process.on('message',m=>{if(m?.type==='stop')void stop();});
 process.once('SIGINT',stop);process.once('SIGTERM',stop);
@@ -50,7 +41,7 @@ try{
  }
  const page=await browser.newPage(),start=Date.now();
  const response=await page.goto(target.fetchUrl||target.url,{waitUntil:'domcontentloaded',timeout:30000});
- const httpStatus=response?.status()??null;
+ httpStatus=response?.status()??null;
  if(httpStatus===429||httpStatus>=500)throw new AppError('TRANSIENT','Trang Lazada tạm thời giới hạn hoặc không phản hồi.',503);
  await monitorAndPauseForVerification(page,selector);
  let values,lastError,remaining=15000;
@@ -64,5 +55,5 @@ try{
  const result={ok:true,variations:values.length,stored:false};
  if(process.argv.includes('--snapshot'))result.snapshot={productId:target.id,variations:values,observedAt:Date.now(),pageElapsedMs:Date.now()-start,httpStatus};
  console.log(JSON.stringify(result));
-}catch(e){console.log(JSON.stringify({ok:false,code:e.code||e.name,message:e.code?e.message:'Không kết nối được Lazada.',stored:false}));process.exitCode=2;}
+}catch(e){const result={ok:false,code:e.code||e.name,message:e.code?e.message:'Không kết nối được Lazada.',stored:false};if(process.argv.includes('--snapshot'))result.httpStatus=httpStatus;console.log(JSON.stringify(result));process.exitCode=2;}
 finally{await browser?.close().catch(()=>{});process.disconnect?.();}
