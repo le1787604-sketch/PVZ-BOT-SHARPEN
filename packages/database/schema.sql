@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS alerts (
  available_at timestamptz DEFAULT now(), lease_until timestamptz, lease_token text, message_id bigint, sent_at timestamptz, created_at timestamptz DEFAULT now(), error_message text
 );
 CREATE INDEX IF NOT EXISTS alerts_claim ON alerts(status,available_at,id);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS last_attempt_at timestamptz;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS last_attempt_duration integer;
 CREATE TABLE IF NOT EXISTS alert_deliveries (
  alert_id bigint REFERENCES alerts ON DELETE CASCADE,chat_id text NOT NULL,status text NOT NULL DEFAULT 'PENDING',
  message_id bigint,sent_at timestamptz,error_message text,PRIMARY KEY(alert_id,chat_id)

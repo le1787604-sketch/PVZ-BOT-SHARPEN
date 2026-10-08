@@ -44,6 +44,7 @@ export class ScanWorker {
    if(priceMatches(v.price,p.min_price,p.max_price))await this.alerts.reserve(p,v,top,duration,tx,scanToken);
   }
   duration=Date.now()-start;
+  await tx.query('UPDATE products SET last_attempt_at=now(),last_attempt_duration=$2 WHERE id=$1',[p.id,duration]);
   await tx.query(`UPDATE products SET name=$2,lowest_price=$3,lowest_variation=$4,top3=$5::jsonb,last_scan_at=to_timestamp($7::double precision/1000.0),last_scan_duration=$6,error_code=NULL,error_message=NULL,consecutive_errors=0,last_status=$8,priority=4,updated_at=now(),image_url=COALESCE($9,image_url),last_scan_token=CASE WHEN $10 THEN last_scan_token ELSE $11 END,status=CASE WHEN telegram_draft THEN 'PAUSED' ELSE status END WHERE id=$1`,[p.id,p.name,top[0]?.price??null,top[0]?.name??null,JSON.stringify(top),duration,observedAt??Date.now(),resultStatus,p.image_url||null,cached,scanToken]);
   if(!cached){
   // End a sale episode only on fresh, conclusive price or availability data.
@@ -107,6 +108,7 @@ export class ScanScheduler {
    await this.queue.withLease(job,async tx=>{
    if(blocked){this.blocked=code;await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[code]);}
    if(job.kind==='SCAN'){
+    await tx.query('UPDATE products SET last_attempt_at=now(),last_attempt_duration=GREATEST(0,EXTRACT(EPOCH FROM now()-last_scan_started_at)*1000)::integer WHERE id=$1',[job.ref_id]);
     const cycle=localFailure?await tx.one('SELECT scan_interval,last_scan_started_at FROM products WHERE id=$1',[job.ref_id]):null;
     const delay=cycle?Math.max(1,Math.ceil((nextScanAt(new Date(cycle.last_scan_started_at||Date.now()).getTime(),cycle.scan_interval)-Date.now())/1000)):sessionOnly?30:300;
     const updated=await tx.query("UPDATE products SET error_code=$2,last_status=$2,consecutive_errors=consecutive_errors+1,error_message=$3,status=CASE WHEN status='PAUSED' THEN 'PAUSED' ELSE $4 END,next_scan_at=now()+($5::int*interval '1 second') WHERE id=$1",[job.ref_id,code,String(e.message).slice(0,250),blocked?'BLOCKED':'ACTIVE',delay]);
