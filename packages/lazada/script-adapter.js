@@ -20,6 +20,8 @@ export class ScriptLazadaAdapter extends LazadaAdapter {
    while(this.manualWaiting&&!this.closed)await sleep(500);
    if(this.closed)throw new AppError('STOPPED','Ứng dụng đang dừng.');
    session.sessionPolicy?.assertReady();
+   const remaining=product.deadlineAt?product.deadlineAt-Date.now():product.scan_interval*1000||20000;
+   if(remaining<=0)throw new AppError('SCAN_TIMEOUT','Đã hết chu kỳ trước khi trình duyệt đến lượt.');
    const slot=Array.from({length:session.cfg.maxWorkers},(_,i)=>i+1).find(i=>![...this.children.values()].some(w=>w.slot===i));
    if(!slot)throw new AppError('TRANSIENT','Các worker trình duyệt đang bận.',503);
    const base=session.cfg.browserProfile||(process.env.LOCALAPPDATA&&path.join(process.env.LOCALAPPDATA,'LazadaPriceHunter/browser-scheduler'));
@@ -35,11 +37,12 @@ export class ScriptLazadaAdapter extends LazadaAdapter {
      let stdout='',stderr='',finished=false;
      const finish=(error,value)=>{if(finished)return;finished=true;clearTimeout(timer);error?reject(error):resolve(value);};
      const cancel=()=>{if(child.connected)child.send({type:'stop'});else child.kill();};
-     let timer=setTimeout(()=>{cancel();finish(new AppError('TRANSIENT','Script đọc trang quá lâu.',503));},90000);
+     const scanTimeout=()=>{cancel();finish(new AppError('SCAN_TIMEOUT','Lượt đọc trang vượt chu kỳ đã cài; không ghi nhận giá cũ.'));};
+     let timer=setTimeout(scanTimeout,remaining);
      child.on('message',message=>{
       if(message?.type!=='verification')return;
       state.waiting=message.state==='waiting';state.hadManualWait||=state.waiting;
-      clearTimeout(timer);if(!state.waiting)timer=setTimeout(()=>{cancel();finish(new AppError('TRANSIENT','Script không hoàn tất sau xác minh.',503));},45000);
+      clearTimeout(timer);if(!state.waiting)timer=setTimeout(scanTimeout,product.scan_interval*1000||20000);
      });
      child.stdout.on('data',chunk=>{stdout+=chunk.toString();if(Buffer.byteLength(stdout)>session.cfg.maxBytes){cancel();finish(new AppError('SCRIPT_OUTPUT','Đầu ra script vượt giới hạn.'));}});
      // Inspect bounded diagnostics locally; never publish raw stderr or environment values.

@@ -26,7 +26,7 @@ export class ScanWorker {
   const write=fn=>lease?lease.run(fn):this.db.transaction?this.db.transaction(fn):fn(this.db);
   const p=await this.db.product(id);if(!p||p.status!=='ACTIVE')return;
   const start=Date.now(),top=[],freshVariations=[],observations=[],scanToken=randomUUID();let count=0,available=0,soldOut=0,cached=false,observedAt=null;
-  for await(const v of this.adapter.scan(p)) {
+  for await(const v of this.adapter.scan({...p,deadlineAt:start+p.scan_interval*1000})) {
    count++;cached=v.cached===true;observedAt=v.observedAt??null;if(!cached)observations.push(v); if(v.productName)p.name=v.productName;if(v.imageUrl)p.image_url=v.imageUrl;
    if(v.available!==true||v.stockStatus!=='IN_STOCK'){if(v.stockStatus==='OUT_OF_STOCK')soldOut++;continue;}available++;keepTop3(top,v);
    if(!cached)freshVariations.push(v);
@@ -104,7 +104,7 @@ export class ScanScheduler {
    if(e.code==='LEASE_LOST'||lost)return;
    if(e.code==='NIGHT_PAUSED'){await this.queue.withLease(job,async tx=>{const end=scanWindow().endAt||Date.now()+1000;await new DurableQueue(tx).retry(job,Math.max(1000,end-Date.now()));if(job.kind==='SCAN')await tx.query('UPDATE products SET next_scan_at=GREATEST(next_scan_at,to_timestamp($2::double precision/1000.0)) WHERE id=$1',[job.ref_id,end]);});return;}
    const code=e.code||'SCAN_ERROR';const sessionOnly=e.sessionLimited===true||code==='SESSION_UNAVAILABLE';const blocked=!sessionOnly&&['AUTH_ERROR','BLOCKED'].includes(code);
-   const localFailure=code.startsWith('SCRIPT_')||['BROWSER_CONFIG','BROWSER_CLOSED'].includes(code);
+   const localFailure=!blocked&&!sessionOnly&&code!=='TRANSIENT';
    await this.queue.withLease(job,async tx=>{
    if(blocked){this.blocked=code;await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[code]);}
    if(job.kind==='SCAN'){
