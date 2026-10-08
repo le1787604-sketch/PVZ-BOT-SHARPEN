@@ -13,7 +13,7 @@ if ($hunterListener) {
  $hunterProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($hunterListener.OwningProcess)"
  if ($hunterProcess.Name -eq 'node.exe' -and $hunterProcess.CommandLine -match 'apps/api/server\.js') {
   & taskkill.exe /PID $hunterProcess.ProcessId /T /F | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'Could not stop the application process tree.' }
+  if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $hunterProcess.ProcessId -ErrorAction SilentlyContinue)) { throw 'Could not stop the application process tree.' }
  }
  else { throw 'Port 3000 belongs to another application.' }
 }
