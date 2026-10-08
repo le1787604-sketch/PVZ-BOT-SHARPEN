@@ -103,10 +103,13 @@ export class ScanScheduler {
    if(e.code==='LEASE_LOST'||lost)return;
    if(e.code==='NIGHT_PAUSED'){await this.queue.withLease(job,async tx=>{const end=scanWindow().endAt||Date.now()+1000;await new DurableQueue(tx).retry(job,Math.max(1000,end-Date.now()));if(job.kind==='SCAN')await tx.query('UPDATE products SET next_scan_at=GREATEST(next_scan_at,to_timestamp($2::double precision/1000.0)) WHERE id=$1',[job.ref_id,end]);});return;}
    const code=e.code||'SCAN_ERROR';const sessionOnly=e.sessionLimited===true||code==='SESSION_UNAVAILABLE';const blocked=!sessionOnly&&['AUTH_ERROR','BLOCKED'].includes(code);
+   const localFailure=code.startsWith('SCRIPT_')||['BROWSER_CONFIG','BROWSER_CLOSED'].includes(code);
    await this.queue.withLease(job,async tx=>{
    if(blocked){this.blocked=code;await tx.query("INSERT INTO settings(key,value) VALUES('lazada_blocked',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()",[code]);}
    if(job.kind==='SCAN'){
-    const updated=await tx.query("UPDATE products SET error_code=$2,last_status=$2,consecutive_errors=consecutive_errors+1,error_message=$3,status=CASE WHEN status='PAUSED' THEN 'PAUSED' ELSE $4 END,next_scan_at=now()+($5::int*interval '1 second') WHERE id=$1",[job.ref_id,code,String(e.message).slice(0,250),blocked?'BLOCKED':'ACTIVE',sessionOnly?30:300]);
+    const cycle=localFailure?await tx.one('SELECT scan_interval,last_scan_started_at FROM products WHERE id=$1',[job.ref_id]):null;
+    const delay=cycle?Math.max(1,Math.ceil((nextScanAt(new Date(cycle.last_scan_started_at||Date.now()).getTime(),cycle.scan_interval)-Date.now())/1000)):sessionOnly?30:300;
+    const updated=await tx.query("UPDATE products SET error_code=$2,last_status=$2,consecutive_errors=consecutive_errors+1,error_message=$3,status=CASE WHEN status='PAUSED' THEN 'PAUSED' ELSE $4 END,next_scan_at=now()+($5::int*interval '1 second') WHERE id=$1",[job.ref_id,code,String(e.message).slice(0,250),blocked?'BLOCKED':'ACTIVE',delay]);
     if(updated.rowCount)await tx.query("INSERT INTO scan_history(product_id,status) VALUES($1,$2)",[job.ref_id,code]);
    }else if(!blocked&&!sessionOnly&&code!=='TRANSIENT'){
     await tx.query("UPDATE store_discovery SET status='FAILED',error_message=$2,completed_at=now(),store_url=NULL,store_id=NULL,min_price=NULL,max_price=NULL,page=NULL,page_size=NULL,pagination_total=NULL WHERE id=$1",[job.ref_id,String(e.message).slice(0,250)]);

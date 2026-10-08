@@ -65,7 +65,7 @@ function countdown(product){
  if(product.job_status==='RUNNING')return 'Đang quét…';
  if(product.job_status==='PENDING')return 'Đang chờ worker';
  const seconds=Math.max(0,Math.ceil((new Date(product.next_scan_at).getTime()-(Date.now()+serverOffset))/1000));
- return seconds>0?'Quét sau '+seconds+'s':'Đến lượt quét…';
+ return seconds>0?(product.error_code?'Thử lại sau ':'Quét sau ')+seconds+'s':'Đến lượt quét…';
 }
 function tickCountdown(){
  showTraffic(lastStatus?.lazadaTraffic);
