@@ -34,7 +34,7 @@ try{
  if(!executablePath)throw new AppError('BROWSER_CONFIG','Không tìm thấy Chrome. Cấu hình BROWSER_EXECUTABLE_PATH.');
  const profile=cfg.browserProfile||(process.env.LOCALAPPDATA&&path.join(process.env.LOCALAPPDATA,'LazadaPriceHunter/browser-check-profile'));
  if(!profile)throw new AppError('BROWSER_CONFIG','Cấu hình BROWSER_PROFILE_DIR ngoài mã nguồn.');
- browser=await puppeteer.launch({executablePath,userDataDir:profile,headless:false,defaultViewport:null});
+ browser=await puppeteer.launch({executablePath,userDataDir:profile,headless:true,defaultViewport:{width:1280,height:900}});
  if(process.env.HUNTER_BROWSER_COOKIE){
   const cookies=process.env.HUNTER_BROWSER_COOKIE.split(';').map(p=>{const i=p.indexOf('=');return i>0?{name:p.slice(0,i).trim(),value:p.slice(i+1).trim(),domain:'.lazada.vn',path:'/',secure:true}:null;}).filter(Boolean);
   if(cookies.length)await browser.defaultBrowserContext().setCookie(...cookies);
