@@ -62,6 +62,7 @@ function countdown(product){
  if(lastStatus?.scanWindow?.active)return 'Nghỉ săn giá ban đêm · tiếp tục lúc 06:30';
  if(lastStatus?.blocked||product.status==='BLOCKED')return 'Dừng quét · cần cập nhật cookie';
  if(product.status==='PAUSED')return 'Đã tạm dừng';
+ if(lastStatus?.browser?.manualVerification){const own=lastStatus.browser.workers?.find(w=>String(w.productId)===String(product.id));return own?.waiting?'Chờ bạn xác minh thủ công trong Chrome':'Tạm dừng · chờ xác minh trong Chrome';}
  if(product.job_status==='RUNNING'){const elapsed=product.last_scan_started_at?Math.max(0,(Date.now()+serverOffset-new Date(product.last_scan_started_at).getTime())/1000):null;return elapsed==null?'Đang quét…':'Đang quét · '+elapsed.toFixed(1)+'s';}
  if(product.job_status==='PENDING')return 'Đang chờ worker';
  const seconds=Math.max(0,Math.ceil((new Date(product.next_scan_at).getTime()-(Date.now()+serverOffset))/1000));
